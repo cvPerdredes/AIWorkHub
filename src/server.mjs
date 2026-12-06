@@ -18,7 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 16 * 1024; // 16 KiB limit for Trace payload / ingest
 const DEFAULT_OWNER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const CSP_HEADER =
-  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+  "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 export function createWorkHubServer(options = {}) {
   const host = options.host ?? process.env.WORKHUB_HOST ?? "127.0.0.1";
@@ -104,6 +104,7 @@ export function createWorkHubServer(options = {}) {
 
   const webIndexPath = path.resolve(__dirname, "../web/index.html");
   const webAppJsPath = path.resolve(__dirname, "../web/app.js");
+  const webCssPath = path.resolve(__dirname, "../web/styles.css");
 
   function writeSafeLog(entry) {
     // Never log request body, Authorization header, cookies, passwords, or tokens
@@ -263,6 +264,18 @@ export function createWorkHubServer(options = {}) {
           "cache-control": "no-store",
         });
         res.end(js);
+        return;
+      }
+
+      if (method === "GET" && pathname === "/styles.css") {
+        const css = readFileSync(webCssPath, "utf8");
+        res.writeHead(200, {
+          "content-type": "text/css; charset=utf-8",
+          "content-security-policy": CSP_HEADER,
+          "x-content-type-options": "nosniff",
+          "cache-control": "no-store",
+        });
+        res.end(css);
         return;
       }
 
@@ -607,15 +620,183 @@ export function createWorkHubServer(options = {}) {
         return;
       }
 
+      if (method === "GET" && pathname === "/v1/workbench") {
+        const wb = await service.getWorkbench({ nowMs, nowIso });
+        sendJson(res, 200, { ...wb, ownerId: ownerAuth.ownerId });
+        return;
+      }
+
+      if (method === "GET" && pathname === "/v1/agents") {
+        sendJson(res, 200, service.getAgentsInventory({ nowMs }));
+        return;
+      }
+
+      if (method === "GET" && pathname === "/v1/timeline") {
+        const issueId = url.searchParams.get("issueId") || undefined;
+        const limit = url.searchParams.get("limit") || undefined;
+        sendJson(res, 200, service.getTimeline({ issueId, limit }));
+        return;
+      }
+
+      if (method === "POST" && pathname === "/v1/workspaces") {
+        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const name = typeof body?.name === "string" ? body.name.trim() : "";
+        if (!name) {
+          sendJson(res, 400, { error: "workspace_name_required" });
+          return;
+        }
+        const pcRes = await paperclip.createCompany({ name, budgetMonthlyCents: 0 });
+        sendJson(res, pcRes.ok ? 201 : pcRes.unreachable ? 503 : pcRes.status, pcRes.ok ? pcRes.json : { error: pcRes.json?.error ?? "paperclip_error" });
+        writeSafeLog({ method, path: pathname, status: pcRes.status || 503, outcome: pcRes.ok ? "workspace_created" : "workspace_create_failed", principalId: ownerAuth.ownerId });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/v1/projects") {
+        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const companyId = typeof body?.companyId === "string" ? body.companyId.trim() : "";
+        const name = typeof body?.name === "string" ? body.name.trim() : "";
+        const status = typeof body?.status === "string" && body.status.trim() ? body.status.trim() : "in_progress";
+        if (!companyId || !name) {
+          sendJson(res, 400, { error: "companyId_and_name_required" });
+          return;
+        }
+        const pcRes = await paperclip.createProject(companyId, { name, status });
+        sendJson(res, pcRes.ok ? 201 : pcRes.unreachable ? 503 : pcRes.status, pcRes.ok ? pcRes.json : { error: pcRes.json?.error ?? "paperclip_error" });
+        writeSafeLog({ method, path: pathname, status: pcRes.status || 503, outcome: pcRes.ok ? "project_created" : "project_create_failed", principalId: ownerAuth.ownerId });
+        return;
+      }
+
+      if (method === "POST" && pathname === "/v1/issues") {
+        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const companyId = typeof body?.companyId === "string" ? body.companyId.trim() : "";
+        const title = typeof body?.title === "string" ? body.title.trim() : "";
+        if (!companyId || !title) {
+          sendJson(res, 400, { error: "companyId_and_title_required" });
+          return;
+        }
+        const status = typeof body?.status === "string" && body.status.trim() ? body.status.trim() : "todo";
+        const assigneeUserId =
+          typeof body?.assigneeUserId === "string" && body.assigneeUserId.trim()
+            ? body.assigneeUserId.trim()
+            : status === "in_progress"
+              ? ownerAuth.paperclipUserRef || "local-board"
+              : undefined;
+        const pcPayload = {
+          title,
+          status,
+          priority: typeof body?.priority === "string" && body.priority.trim() ? body.priority.trim() : "medium",
+          ...(typeof body?.projectId === "string" && body.projectId.trim() ? { projectId: body.projectId.trim() } : {}),
+          ...(typeof body?.description === "string" && body.description.trim() ? { description: body.description.trim() } : {}),
+          ...(assigneeUserId ? { assigneeUserId } : {}),
+        };
+        const pcRes = await paperclip.createIssue(companyId, pcPayload);
+        if (!pcRes.ok) {
+          sendJson(res, pcRes.unreachable ? 503 : pcRes.status, { error: pcRes.json?.error ?? "paperclip_error" });
+          return;
+        }
+        if (body?.category || body?.stageLabel || body?.nextAction) {
+          await service.updateTaskMeta({
+            issueId: pcRes.json.id,
+            ownerActorId: ownerAuth.ownerId,
+            body,
+            nowIso,
+          });
+        } else {
+          await service.resolveIssueSnapshot(pcRes.json.id, "human_owner", nowIso);
+        }
+        sendJson(res, 201, pcRes.json);
+        writeSafeLog({ method, path: pathname, status: 201, outcome: "issue_created", principalId: ownerAuth.ownerId });
+        return;
+      }
+
+      const patchIssueMatch = pathname.match(/^\/v1\/issues\/([^/]+)$/);
+      if (method === "PATCH" && patchIssueMatch) {
+        const issueId = decodeURIComponent(patchIssueMatch[1]);
+        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const pcPatch = {};
+        if (typeof body?.title === "string" && body.title.trim()) pcPatch.title = body.title.trim();
+        if (typeof body?.status === "string" && body.status.trim()) {
+          pcPatch.status = body.status.trim();
+          if (pcPatch.status === "in_progress" && body?.assigneeUserId === undefined) {
+            pcPatch.assigneeUserId = ownerAuth.paperclipUserRef || "local-board";
+          }
+        }
+        if (typeof body?.projectId === "string" && body.projectId.trim()) pcPatch.projectId = body.projectId.trim();
+        if (typeof body?.priority === "string" && body.priority.trim()) pcPatch.priority = body.priority.trim();
+        if (body?.assigneeUserId !== undefined) pcPatch.assigneeUserId = body.assigneeUserId;
+
+        let pcIssue = null;
+        if (Object.keys(pcPatch).length > 0) {
+          const pcRes = await paperclip.patchIssue(issueId, pcPatch);
+          if (!pcRes.ok) {
+            sendJson(res, pcRes.unreachable ? 503 : pcRes.status, { error: pcRes.json?.error ?? "paperclip_error" });
+            return;
+          }
+          pcIssue = pcRes.json;
+        }
+        let taskMeta = null;
+        if (body?.category !== undefined || body?.stageLabel !== undefined || body?.nextAction !== undefined) {
+          const metaRes = await service.updateTaskMeta({ issueId, ownerActorId: ownerAuth.ownerId, body, nowIso });
+          if (!metaRes.ok) {
+            sendJson(res, metaRes.status, { error: metaRes.error });
+            return;
+          }
+          taskMeta = metaRes.data;
+        } else {
+          await service.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+        }
+        sendJson(res, 200, { issue: pcIssue, taskMeta });
+        writeSafeLog({ method, path: pathname, status: 200, outcome: "issue_updated", principalId: ownerAuth.ownerId });
+        return;
+      }
+
+      const partMatch = pathname.match(/^\/v1\/issues\/([^/]+)\/participants$/);
+      if (method === "POST" && partMatch) {
+        const issueId = decodeURIComponent(partMatch[1]);
+        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const result = await service.linkParticipant({ issueId, ownerActorId: ownerAuth.ownerId, body, nowIso });
+        sendJson(res, result.status, result.ok ? result.data : { error: result.error });
+        writeSafeLog({ method, path: pathname, status: result.status, outcome: result.ok ? "participant_linked" : result.error, principalId: ownerAuth.ownerId });
+        return;
+      }
+
+      const revPartMatch = pathname.match(/^\/v1\/participants\/([^/]+)\/revoke$/);
+      if (method === "POST" && revPartMatch) {
+        const bindingId = decodeURIComponent(revPartMatch[1]);
+        const result = service.revokeParticipant({ bindingId, nowIso });
+        sendJson(res, result.status, result.ok ? result.data : { error: result.error });
+        return;
+      }
+
       if (method === "GET" && pathname === "/v1/inbox") {
-        sendJson(res, 200, service.getInbox());
+        sendJson(res, 200, service.getInbox({ nowMs }));
+        return;
+      }
+
+      if (method === "POST" && pathname === "/v1/inbox/read-all") {
+        const result = service.markAllInboxRead(nowMs, nowIso);
+        sendJson(res, result.status, result.data);
+        return;
+      }
+
+      const readInboxMatch = pathname.match(/^\/v1\/inbox\/(.+)\/read$/);
+      if (method === "POST" && readInboxMatch) {
+        const itemKey = decodeURIComponent(readInboxMatch[1]);
+        const result = service.markInboxRead(itemKey, nowIso);
+        sendJson(res, result.status, result.data);
         return;
       }
 
       if (method === "GET" && pathname === "/v1/traces/export") {
         const companyId = url.searchParams.get("companyId") || undefined;
         const bundle = service.exportTraceBundle({ companyId, nowIso });
-        sendJson(res, 200, bundle);
+        const extra =
+          url.searchParams.get("download") === "1"
+            ? {
+                "content-disposition": `attachment; filename="workhub-backup-${nowIso.slice(0, 19).replace(/[:T]/g, "-")}.json"`,
+              }
+            : {};
+        sendJson(res, 200, bundle, extra);
         writeSafeLog({
           method,
           path: pathname,

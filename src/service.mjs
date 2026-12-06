@@ -610,7 +610,20 @@ export class WorkHubService {
     if (!body || typeof body !== "object" || Array.isArray(body)) {
       return { ok: false, status: 400, error: "invalid_request_body" };
     }
-    const { issueId, principalId, role, toolId, agentId, externalUrl, workdir } = body;
+    const {
+      issueId,
+      principalId,
+      role,
+      toolId,
+      toolType,
+      agentId,
+      threadId,
+      deviceId,
+      externalUrl,
+      workdir,
+      deliverableLocation,
+      displayName,
+    } = body;
     if (typeof issueId !== "string" || !issueId.trim()) {
       return { ok: false, status: 400, error: "issueId_required" };
     }
@@ -647,6 +660,16 @@ export class WorkHubService {
     const token = generateSessionToken();
     const tokenHash = hashToken(token);
     const sessionRef = `workhub://session/${sessionId}`;
+    const cleanToolType = typeof toolType === "string" && toolType.trim() ? toolType.trim().slice(0, 120) : toolId.trim();
+    const cleanThreadId = typeof threadId === "string" && threadId.trim() ? threadId.trim().slice(0, 200) : null;
+    const cleanDeviceId = typeof deviceId === "string" && deviceId.trim() ? deviceId.trim().slice(0, 120) : null;
+    const cleanDeliverable =
+      typeof deliverableLocation === "string" && deliverableLocation.trim()
+        ? deliverableLocation.trim().slice(0, 500)
+        : null;
+    const cleanWorkdir = typeof workdir === "string" && workdir.trim() ? workdir.trim().slice(0, 500) : null;
+    const cleanDisplayName =
+      typeof displayName === "string" && displayName.trim() ? displayName.trim().slice(0, 120) : principalId.trim();
 
     withImmediateTransaction(this.db, () => {
       this.db
@@ -677,17 +700,29 @@ export class WorkHubService {
 
       this.db
         .prepare(
-          `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, display_name, tool_type, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(bindingId, companyId, projectId, issue.id, principalId.trim(), role, ownerActorId, nowIso);
+        .run(
+          bindingId,
+          companyId,
+          projectId,
+          issue.id,
+          principalId.trim(),
+          role,
+          cleanDisplayName,
+          cleanToolType,
+          ownerActorId,
+          nowIso
+        );
 
       this.db
         .prepare(
           `INSERT INTO external_sessions (
-             session_id, company_id, project_id, issue_id, principal_id, role, tool_id, agent_id,
-             session_ref, sanitized_url, workdir, token_hash, auth_state, created_by, created_at, task_context_json
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+             session_id, company_id, project_id, issue_id, principal_id, role, tool_id, tool_type, agent_id,
+             thread_id, device_id, session_ref, sanitized_url, workdir, deliverable_location, status_source,
+             token_hash, auth_state, created_by, created_at, task_context_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual_registration', ?, 'active', ?, ?, ?)`
         )
         .run(
           sessionId,
@@ -697,10 +732,14 @@ export class WorkHubService {
           principalId.trim(),
           role,
           toolId.trim(),
+          cleanToolType,
           agentId.trim(),
+          cleanThreadId,
+          cleanDeviceId,
           sessionRef,
           urlCheck.value,
-          typeof workdir === "string" ? workdir.trim().slice(0, 500) : null,
+          cleanWorkdir,
+          cleanDeliverable,
           tokenHash,
           ownerActorId,
           nowIso,
@@ -721,10 +760,15 @@ export class WorkHubService {
           principalId: principalId.trim(),
           role,
           toolId: toolId.trim(),
+          toolType: cleanToolType,
           agentId: agentId.trim(),
+          threadId: cleanThreadId,
+          deviceId: cleanDeviceId,
           sessionRef,
           sanitizedUrl: urlCheck.value,
-          workdir: typeof workdir === "string" ? workdir.trim().slice(0, 500) : null,
+          workdir: cleanWorkdir,
+          deliverableLocation: cleanDeliverable,
+          statusSource: "manual_registration",
           authState: "active",
           createdBy: ownerActorId,
           createdAt: nowIso,
@@ -1204,6 +1248,10 @@ export class WorkHubService {
           JSON.stringify(canonicalEvent)
         );
 
+      this.db
+        .prepare("UPDATE external_sessions SET status_source = 'agent_reported' WHERE session_id = ?")
+        .run(session.session_id);
+
       return {
         ok: true,
         status: 200,
@@ -1531,6 +1579,7 @@ export class WorkHubService {
 
   async getIssueExternalRuns({ issueId, nowMs, nowIso }) {
     const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+    const taskMeta = this.db.prepare("SELECT * FROM task_workhub_meta WHERE issue_id = ?").get(issueId) ?? null;
     const sessions = this.db
       .prepare("SELECT * FROM external_sessions WHERE issue_id = ? ORDER BY created_at ASC")
       .all(issueId)
@@ -1542,10 +1591,15 @@ export class WorkHubService {
         principalId: s.principal_id,
         role: s.role,
         toolId: s.tool_id,
+        toolType: s.tool_type ?? s.tool_id,
         agentId: s.agent_id,
+        threadId: s.thread_id ?? null,
+        deviceId: s.device_id ?? null,
         sessionRef: s.session_ref,
         sanitizedUrl: s.sanitized_url,
         workdir: s.workdir,
+        deliverableLocation: s.deliverable_location ?? null,
+        statusSource: s.status_source ?? "manual_registration",
         authState: s.auth_state,
         createdBy: s.created_by,
         createdAt: s.created_at,
@@ -1639,6 +1693,15 @@ export class WorkHubService {
             }
           : null,
         staleTtlSeconds: Math.round(this.staleTtlMs / 1000),
+        taskMeta: taskMeta
+          ? {
+              category: taskMeta.category,
+              stageLabel: taskMeta.stage_label,
+              nextAction: taskMeta.next_action,
+              updatedBy: taskMeta.updated_by,
+              updatedAt: taskMeta.updated_at,
+            }
+          : null,
         roleBindings,
         sessions,
         runs,
@@ -1646,6 +1709,360 @@ export class WorkHubService {
         events,
         conflicts,
       },
+    };
+  }
+
+  async linkParticipant({ issueId, ownerActorId, body, nowIso }) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, status: 400, error: "invalid_request_body" };
+    }
+    const { principalId, role, displayName, toolType, note } = body;
+    const allowedRoles = ["planner", "executor", "reviewer", "ai_reviewer", "observer", "human_owner"];
+    if (typeof principalId !== "string" || !principalId.trim()) {
+      return { ok: false, status: 400, error: "principalId_required" };
+    }
+    if (!allowedRoles.includes(role)) {
+      return { ok: false, status: 400, error: "invalid_participant_role" };
+    }
+    const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+    if (!snap.ok) {
+      return { ok: false, status: snap.status, error: snap.error };
+    }
+    const bindingId = `bind_${randomUUID()}`;
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, display_name, tool_type, note, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          bindingId,
+          snap.issue.companyId,
+          snap.issue.projectId ?? "unassigned",
+          snap.issue.id,
+          principalId.trim(),
+          role,
+          typeof displayName === "string" && displayName.trim() ? displayName.trim().slice(0, 120) : principalId.trim(),
+          typeof toolType === "string" && toolType.trim() ? toolType.trim().slice(0, 120) : null,
+          typeof note === "string" && note.trim() ? note.trim().slice(0, 400) : null,
+          ownerActorId,
+          nowIso
+        );
+    });
+    const row = this.db.prepare("SELECT * FROM task_role_bindings WHERE id = ?").get(bindingId);
+    return { ok: true, status: 201, data: { participant: row } };
+  }
+
+  revokeParticipant({ bindingId, nowIso }) {
+    const existing = this.db.prepare("SELECT * FROM task_role_bindings WHERE id = ?").get(bindingId);
+    if (!existing) {
+      return { ok: false, status: 404, error: "participant_not_found" };
+    }
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare("UPDATE task_role_bindings SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?")
+        .run(nowIso, bindingId);
+    });
+    return { ok: true, status: 200, data: { bindingId, revokedAt: existing.revoked_at ?? nowIso } };
+  }
+
+  async updateTaskMeta({ issueId, ownerActorId, body, nowIso }) {
+    const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+    if (!snap.ok) {
+      return { ok: false, status: snap.status, error: snap.error };
+    }
+    const existing = this.db.prepare("SELECT * FROM task_workhub_meta WHERE issue_id = ?").get(issueId);
+    const category =
+      typeof body?.category === "string" && body.category.trim()
+        ? body.category.trim().slice(0, 60)
+        : existing?.category ?? "general";
+    const stageLabel =
+      body?.stageLabel !== undefined
+        ? (typeof body.stageLabel === "string" && body.stageLabel.trim() ? body.stageLabel.trim().slice(0, 120) : null)
+        : existing?.stage_label ?? null;
+    const nextAction =
+      body?.nextAction !== undefined
+        ? (typeof body.nextAction === "string" && body.nextAction.trim() ? body.nextAction.trim().slice(0, 500) : null)
+        : existing?.next_action ?? null;
+
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO task_workhub_meta (issue_id, company_id, category, stage_label, next_action, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(issue_id) DO UPDATE SET
+             company_id = excluded.company_id,
+             category = excluded.category,
+             stage_label = excluded.stage_label,
+             next_action = excluded.next_action,
+             updated_by = excluded.updated_by,
+             updated_at = excluded.updated_at`
+        )
+        .run(snap.issue.id, snap.issue.companyId, category, stageLabel, nextAction, ownerActorId, nowIso);
+    });
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        issueId: snap.issue.id,
+        companyId: snap.issue.companyId,
+        category,
+        stageLabel,
+        nextAction,
+        updatedBy: ownerActorId,
+        updatedAt: nowIso,
+      },
+    };
+  }
+
+  getAgentsInventory({ nowMs }) {
+    const sessions = this.db
+      .prepare(
+        `SELECT s.*, t.identifier, t.title AS issue_title, t.status AS task_state
+         FROM external_sessions s
+         LEFT JOIN task_snapshots t ON t.issue_id = s.issue_id
+         ORDER BY s.created_at DESC`
+      )
+      .all();
+    const runs = this.db.prepare("SELECT * FROM external_runs ORDER BY updated_at DESC").all();
+    const latestRunBySess = new Map();
+    for (const r of runs) {
+      if (!latestRunBySess.has(r.session_id)) {
+        latestRunBySess.set(r.session_id, r);
+      }
+    }
+    const items = sessions.map((s) => {
+      const r = latestRunBySess.get(s.session_id) ?? null;
+      return {
+        sessionId: s.session_id,
+        companyId: s.company_id,
+        projectId: s.project_id,
+        issueId: s.issue_id,
+        issueIdentifier: s.identifier ?? null,
+        issueTitle: s.issue_title ?? null,
+        taskState: s.task_state ?? null,
+        principalId: s.principal_id,
+        role: s.role,
+        toolId: s.tool_id,
+        toolType: s.tool_type ?? s.tool_id,
+        agentId: s.agent_id,
+        threadId: s.thread_id ?? null,
+        deviceId: s.device_id ?? null,
+        sessionRef: s.session_ref,
+        sanitizedUrl: s.sanitized_url,
+        workdir: s.workdir,
+        deliverableLocation: s.deliverable_location ?? null,
+        statusSource: s.status_source ?? "manual_registration",
+        authState: s.auth_state,
+        createdAt: s.created_at,
+        revokedAt: s.revoked_at,
+        latestRun: r
+          ? {
+              runId: r.run_id,
+              storedRunState: r.run_state,
+              effectiveRunState: computeEffectiveRunState(r, nowMs, this.staleTtlMs),
+              isTerminal: Boolean(r.is_terminal),
+              highestProducerSeq: r.highest_producer_seq,
+              lastReportedAt: r.last_reported_at,
+            }
+          : null,
+      };
+    });
+    return { agents: items };
+  }
+
+  getTimeline({ issueId, limit = 100 } = {}) {
+    const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const rows = issueId
+      ? this.db
+          .prepare(
+            `SELECT e.server_seq, e.original_server_seq, e.projection_applied, e.run_projection_applied, e.domain_effect_applied, e.canonical_json,
+                    t.identifier, t.title AS issue_title
+             FROM trace_events e
+             LEFT JOIN task_snapshots t ON t.issue_id = e.issue_id
+             WHERE e.issue_id = ?
+             ORDER BY e.server_seq DESC LIMIT ?`
+          )
+          .all(issueId, safeLimit)
+      : this.db
+          .prepare(
+            `SELECT e.server_seq, e.original_server_seq, e.projection_applied, e.run_projection_applied, e.domain_effect_applied, e.canonical_json,
+                    t.identifier, t.title AS issue_title
+             FROM trace_events e
+             LEFT JOIN task_snapshots t ON t.issue_id = e.issue_id
+             ORDER BY e.server_seq DESC LIMIT ?`
+          )
+          .all(safeLimit);
+
+    return {
+      events: rows.map((row) => {
+        const evt = JSON.parse(row.canonical_json);
+        return {
+          ...evt,
+          localServerSeq: row.server_seq,
+          originalServerSeq: row.original_server_seq ?? evt.serverSeq,
+          issueIdentifier: row.identifier ?? null,
+          issueTitle: row.issue_title ?? null,
+          projectionApplied: Boolean(row.projection_applied),
+          runProjectionApplied: Boolean(row.run_projection_applied),
+          domainEffectApplied: Boolean(row.domain_effect_applied),
+        };
+      }),
+    };
+  }
+
+  async getWorkbench({ nowMs, nowIso }) {
+    const companiesRes = await this.paperclip.listCompanies();
+    const paperclipReachable = Boolean(companiesRes.ok);
+    const companies = paperclipReachable && Array.isArray(companiesRes.json) ? companiesRes.json : [];
+    const projects = [];
+    const rawIssues = [];
+
+    if (paperclipReachable) {
+      for (const c of companies) {
+        const [projRes, issRes] = await Promise.all([
+          this.paperclip.listCompanyProjects(c.id),
+          this.paperclip.listCompanyIssues(c.id),
+        ]);
+        if (projRes.ok && Array.isArray(projRes.json)) {
+          for (const p of projRes.json) {
+            projects.push({ ...p, companyName: c.name });
+          }
+        }
+        if (issRes.ok && Array.isArray(issRes.json)) {
+          for (const iss of issRes.json) {
+            rawIssues.push({ ...iss, companyName: c.name });
+            const existingSnap = this.db
+              .prepare("SELECT issue_id, project_id, title, status, assignee_user_id FROM task_snapshots WHERE issue_id = ?")
+              .get(iss.id);
+            if (
+              existingSnap &&
+              (existingSnap.project_id !== (iss.projectId ?? "unassigned") ||
+                existingSnap.title !== iss.title ||
+                existingSnap.status !== iss.status ||
+                existingSnap.assignee_user_id !== (iss.assigneeUserId ?? null))
+            ) {
+              const ctx = buildTaskContextSnapshot(iss, "human_owner", nowIso);
+              withImmediateTransaction(this.db, () => {
+                this.db
+                  .prepare(
+                    `UPDATE task_snapshots SET project_id = ?, identifier = ?, title = ?, status = ?, assignee_user_id = ?, task_context_json = ?, fetched_at = ? WHERE issue_id = ?`
+                  )
+                  .run(
+                    iss.projectId ?? "unassigned",
+                    iss.identifier ?? null,
+                    iss.title ?? "Untitled",
+                    iss.status ?? "todo",
+                    iss.assigneeUserId ?? null,
+                    JSON.stringify(ctx),
+                    nowIso,
+                    iss.id
+                  );
+              });
+            }
+          }
+        }
+      }
+    } else {
+      const cached = this.db.prepare("SELECT * FROM task_snapshots ORDER BY fetched_at DESC").all();
+      for (const t of cached) {
+        rawIssues.push({
+          id: t.issue_id,
+          companyId: t.company_id,
+          projectId: t.project_id,
+          identifier: t.identifier,
+          title: t.title,
+          status: t.status,
+          assigneeUserId: t.assignee_user_id,
+        });
+      }
+    }
+
+    const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
+    const metaRows = this.db.prepare("SELECT * FROM task_workhub_meta").all();
+    const metaByIssue = new Map(metaRows.map((m) => [m.issue_id, m]));
+    const bindings = this.db
+      .prepare("SELECT * FROM task_role_bindings WHERE revoked_at IS NULL ORDER BY created_at ASC")
+      .all();
+    const sessions = this.db.prepare("SELECT * FROM external_sessions ORDER BY created_at DESC").all();
+    const runs = this.db.prepare("SELECT * FROM external_runs ORDER BY updated_at DESC").all();
+    const artifacts = this.db.prepare("SELECT * FROM artifact_versions ORDER BY published_at DESC").all();
+    const humanEvents = this.db
+      .prepare(
+        "SELECT issue_id, event_type, occurred_at, canonical_json FROM trace_events WHERE event_scope IN ('task', 'feedback') ORDER BY server_seq DESC"
+      )
+      .all();
+
+    const tasks = rawIssues.map((iss) => {
+      const meta = metaByIssue.get(iss.id);
+      const issBindings = bindings.filter((b) => b.issue_id === iss.id);
+      const issSessions = sessions.filter((s) => s.issue_id === iss.id);
+      const issRuns = runs
+        .filter((r) => r.issue_id === iss.id)
+        .map((r) => ({
+          runId: r.run_id,
+          principalId: r.principal_id,
+          role: r.role,
+          storedRunState: r.run_state,
+          effectiveRunState: computeEffectiveRunState(r, nowMs, this.staleTtlMs),
+          lastReportedAt: r.last_reported_at,
+        }));
+      const issArts = artifacts.filter((a) => a.issue_id === iss.id);
+      const latestHumanRow = humanEvents.find((e) => e.issue_id === iss.id);
+      let latestHumanSummary = null;
+      if (latestHumanRow) {
+        try {
+          const parsed = JSON.parse(latestHumanRow.canonical_json);
+          latestHumanSummary = parsed.payload?.summary ?? parsed.payload?.reason ?? parsed.eventType;
+        } catch {}
+      }
+      const activeRun = issRuns[0] ?? null;
+      const activeSess = issSessions.find((s) => s.auth_state === "active") ?? issSessions[0] ?? null;
+      const pendingApprovalsCount = issArts.filter((a) => a.approval_state === "pending").length;
+      const pendingReviewsCount = issArts.filter((a) => a.human_review_state === "requested").length;
+
+      return {
+        id: iss.id,
+        companyId: iss.companyId,
+        companyName: iss.companyName ?? null,
+        projectId: iss.projectId ?? null,
+        projectName: projectNameById.get(iss.projectId) ?? "Unassigned",
+        identifier: iss.identifier ?? null,
+        title: iss.title,
+        paperclipStatus: iss.status,
+        assigneeUserId: iss.assigneeUserId ?? null,
+        category: meta?.category ?? "general",
+        stageLabel: meta?.stage_label ?? (pendingApprovalsCount > 0 ? "awaiting_human_approval" : activeRun?.effectiveRunState ?? iss.status),
+        nextAction: meta?.next_action ?? (pendingApprovalsCount > 0 ? "Review & approve pending artifact" : null),
+        currentWorker: activeRun
+          ? `${activeRun.principalId} (${activeRun.role})`
+          : activeSess
+            ? `${activeSess.tool_id}/${activeSess.principal_id} (${activeSess.role})`
+            : iss.assigneeUserId ?? "Unassigned",
+        latestAgentRun: activeRun,
+        latestHumanSummary,
+        pendingReviewsCount,
+        pendingApprovalsCount,
+        participants: issBindings.map((b) => ({
+          id: b.id,
+          principalId: b.principal_id,
+          role: b.role,
+          displayName: b.display_name ?? b.principal_id,
+          toolType: b.tool_type ?? null,
+          note: b.note ?? null,
+        })),
+        sessionsCount: issSessions.length,
+        artifactsCount: issArts.length,
+      };
+    });
+
+    const inboxData = this.getInbox({ nowMs });
+    return {
+      paperclipReachable,
+      companies,
+      projects,
+      tasks,
+      unreadInboxCount: inboxData.unreadCount,
     };
   }
 
@@ -1683,18 +2100,109 @@ export class WorkHubService {
     };
   }
 
-  getInbox() {
+  getInbox({ nowMs = Date.now() } = {}) {
+    const readRows = this.db.prepare("SELECT item_key, read_at FROM inbox_read_state").all();
+    const readMap = new Map(readRows.map((r) => [r.item_key, r.read_at]));
+
     const items = this.db
       .prepare(
-        `SELECT a.*, s.tool_id, s.agent_id, t.identifier, t.title AS issue_title, t.status AS task_state
+        `SELECT a.*, s.tool_id, s.agent_id, s.status_source, t.identifier, t.title AS issue_title, t.status AS task_state
          FROM artifact_versions a
          JOIN external_sessions s ON s.session_id = a.session_id
          LEFT JOIN task_snapshots t ON t.issue_id = a.issue_id
          WHERE a.human_review_state = 'requested' OR a.approval_state = 'pending'
          ORDER BY a.published_at DESC`
       )
+      .all()
+      .map((a) => {
+        const itemKey = `artifact:${a.artifact_version_id}`;
+        return {
+          ...a,
+          itemKey,
+          readAt: readMap.get(itemKey) ?? null,
+        };
+      });
+
+    const notifications = [];
+    for (const a of items) {
+      notifications.push({
+        itemKey: a.itemKey,
+        kind: a.human_review_state === "requested" ? "waiting_review" : "waiting_decision",
+        issueId: a.issue_id,
+        identifier: a.identifier ?? null,
+        issueTitle: a.issue_title ?? null,
+        artifactVersionId: a.artifact_version_id,
+        artifactLabel: a.label,
+        aiReviewState: a.ai_review_state,
+        latestAiRecommendation: a.latest_ai_recommendation,
+        humanReviewState: a.human_review_state,
+        approvalState: a.approval_state,
+        toolId: a.tool_id,
+        statusSource: a.status_source ?? "manual_registration",
+        occurredAt: a.published_at,
+        summary: `${a.label} awaiting human ${a.human_review_state === "requested" ? "review & approval" : "approval"}`,
+        readAt: a.readAt,
+      });
+    }
+
+    const runs = this.db
+      .prepare(
+        `SELECT r.*, s.tool_id, s.status_source, t.identifier, t.title AS issue_title
+         FROM external_runs r
+         JOIN external_sessions s ON s.session_id = r.session_id
+         LEFT JOIN task_snapshots t ON t.issue_id = r.issue_id
+         ORDER BY r.updated_at DESC`
+      )
       .all();
-    return { items };
+    for (const r of runs) {
+      const eff = computeEffectiveRunState(r, nowMs, this.staleTtlMs);
+      if (eff === "completed_reported" || eff === "blocked" || eff === "failed" || eff === "stale") {
+        const kind =
+          eff === "completed_reported" ? "run_completed" : eff === "stale" ? "stale_run" : "blocked_or_error";
+        const itemKey = `run:${r.run_id}:${eff}`;
+        notifications.push({
+          itemKey,
+          kind,
+          issueId: r.issue_id,
+          identifier: r.identifier ?? null,
+          issueTitle: r.issue_title ?? null,
+          runId: r.run_id,
+          principalId: r.principal_id,
+          toolId: r.tool_id,
+          statusSource: r.status_source ?? "manual_registration",
+          effectiveRunState: eff,
+          occurredAt: r.last_reported_at,
+          summary: `Run ${r.run_id} (${r.tool_id}) is ${eff}`,
+          readAt: readMap.get(itemKey) ?? null,
+        });
+      }
+    }
+
+    notifications.sort((a, b) => String(b.occurredAt).localeCompare(String(a.occurredAt)));
+    const unreadCount = notifications.filter((n) => !n.readAt).length;
+    return { items, notifications, unreadCount };
+  }
+
+  markInboxRead(itemKey, nowIso) {
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare("INSERT INTO inbox_read_state (item_key, read_at) VALUES (?, ?) ON CONFLICT(item_key) DO NOTHING")
+        .run(itemKey, nowIso);
+    });
+    return { ok: true, status: 200, data: { itemKey, readAt: nowIso } };
+  }
+
+  markAllInboxRead(nowMs, nowIso) {
+    const inbox = this.getInbox({ nowMs });
+    withImmediateTransaction(this.db, () => {
+      const stmt = this.db.prepare(
+        "INSERT INTO inbox_read_state (item_key, read_at) VALUES (?, ?) ON CONFLICT(item_key) DO NOTHING"
+      );
+      for (const n of inbox.notifications) {
+        stmt.run(n.itemKey, nowIso);
+      }
+    });
+    return { ok: true, status: 200, data: { markedCount: inbox.notifications.length } };
   }
 
   exportTraceBundle({ companyId, nowIso }) {
@@ -1731,8 +2239,9 @@ export class WorkHubService {
 
     const sessions = this.db
       .prepare(
-        `SELECT session_id, company_id, project_id, issue_id, principal_id, role, tool_id, agent_id,
-                session_ref, sanitized_url, workdir, auth_state, created_by, created_at, revoked_at, task_context_json
+        `SELECT session_id, company_id, project_id, issue_id, principal_id, role, tool_id, tool_type, agent_id,
+                thread_id, device_id, session_ref, sanitized_url, workdir, deliverable_location, status_source,
+                auth_state, created_by, created_at, revoked_at, task_context_json
          FROM external_sessions ${whereClause} ORDER BY created_at ASC`
       )
       .all(...params)
@@ -1744,10 +2253,15 @@ export class WorkHubService {
         principalId: s.principal_id,
         role: s.role,
         toolId: s.tool_id,
+        toolType: s.tool_type ?? s.tool_id,
         agentId: s.agent_id,
+        threadId: s.thread_id ?? null,
+        deviceId: s.device_id ?? null,
         sessionRef: s.session_ref,
         sanitizedUrl: s.sanitized_url,
         workdir: s.workdir,
+        deliverableLocation: s.deliverable_location ?? null,
+        statusSource: s.status_source ?? "manual_registration",
         authState: s.auth_state,
         createdBy: s.created_by,
         createdAt: s.created_at,
@@ -1764,6 +2278,9 @@ export class WorkHubService {
       .all(...params);
     const roleBindings = this.db
       .prepare(`SELECT * FROM task_role_bindings ${whereClause} ORDER BY created_at ASC`)
+      .all(...params);
+    const taskMeta = this.db
+      .prepare(`SELECT * FROM task_workhub_meta ${whereClause} ORDER BY issue_id ASC`)
       .all(...params);
 
     const manifest = {
@@ -1789,6 +2306,8 @@ export class WorkHubService {
       runsSha256: sha256Hex(canonicalStringify(runs)),
       artifactVersionsCount: artifactVersions.length,
       artifactVersionsSha256: sha256Hex(canonicalStringify(artifactVersions)),
+      taskMetaCount: taskMeta.length,
+      taskMetaSha256: sha256Hex(canonicalStringify(taskMeta)),
     };
 
     return {
@@ -1801,6 +2320,7 @@ export class WorkHubService {
       sessions,
       runs,
       artifactVersions,
+      taskMeta,
       eventMeta,
       traceJsonl,
     };
@@ -1830,7 +2350,23 @@ export class WorkHubService {
       const dbMap = new Map(dbRoles.map((r) => [r.id, r]));
       for (const b of bundle.roleBindings) {
         const cur = dbMap.get(b.id);
-        if (!cur || canonicalStringify({ ...cur, revoked_at: cur.revoked_at ?? null }) !== canonicalStringify({ ...b, revoked_at: b.revoked_at ?? null })) {
+        const normCur = cur
+          ? {
+              ...cur,
+              display_name: cur.display_name ?? null,
+              tool_type: cur.tool_type ?? null,
+              note: cur.note ?? null,
+              revoked_at: cur.revoked_at ?? null,
+            }
+          : null;
+        const normB = {
+          ...b,
+          display_name: b.display_name ?? null,
+          tool_type: b.tool_type ?? null,
+          note: b.note ?? null,
+          revoked_at: b.revoked_at ?? null,
+        };
+        if (!normCur || canonicalStringify(normCur) !== canonicalStringify(normB)) {
           diffs.push(`task_role_bindings row ${b.id} differs from target DB`);
           break;
         }
@@ -1859,10 +2395,15 @@ export class WorkHubService {
           principalId: cur.principal_id,
           role: cur.role,
           toolId: cur.tool_id,
+          toolType: cur.tool_type ?? cur.tool_id,
           agentId: cur.agent_id,
+          threadId: cur.thread_id ?? null,
+          deviceId: cur.device_id ?? null,
           sessionRef: cur.session_ref,
           sanitizedUrl: cur.sanitized_url ?? null,
           workdir: cur.workdir ?? null,
+          deliverableLocation: cur.deliverable_location ?? null,
+          statusSource: cur.status_source ?? "manual_registration",
           createdBy: cur.created_by,
           createdAt: cur.created_at,
           revokedAt: cur.revoked_at ?? null,
@@ -1876,10 +2417,15 @@ export class WorkHubService {
           principalId: s.principalId,
           role: s.role,
           toolId: s.toolId,
+          toolType: s.toolType ?? s.toolId,
           agentId: s.agentId,
+          threadId: s.threadId ?? null,
+          deviceId: s.deviceId ?? null,
           sessionRef: s.sessionRef,
           sanitizedUrl: s.sanitizedUrl ?? null,
           workdir: s.workdir ?? null,
+          deliverableLocation: s.deliverableLocation ?? null,
+          statusSource: s.statusSource ?? "manual_registration",
           createdBy: s.createdBy,
           createdAt: s.createdAt,
           revokedAt: s.revokedAt ?? null,
@@ -1941,6 +2487,21 @@ export class WorkHubService {
           canonicalStringify(JSON.parse(cur.canonical_json)) !== canonicalStringify(evt)
         ) {
           diffs.push(`trace_events row (${evt.companyId}, ${evt.eventId}) differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    const bundleTaskMeta = Array.isArray(bundle.taskMeta) ? bundle.taskMeta : [];
+    const dbTaskMeta = this.db.prepare("SELECT * FROM task_workhub_meta").all();
+    if (dbTaskMeta.length !== bundleTaskMeta.length) {
+      diffs.push(`task_workhub_meta count differs: target=${dbTaskMeta.length} vs bundle=${bundleTaskMeta.length}`);
+    } else if (bundleTaskMeta.length > 0) {
+      const dbMap = new Map(dbTaskMeta.map((r) => [r.issue_id, r]));
+      for (const tm of bundleTaskMeta) {
+        const cur = dbMap.get(tm.issue_id);
+        if (!cur || canonicalStringify(cur) !== canonicalStringify(tm)) {
+          diffs.push(`task_workhub_meta row ${tm.issue_id} differs from target DB`);
           break;
         }
       }
@@ -2009,6 +2570,19 @@ export class WorkHubService {
       return { ok: false, status: 400, error: "manifest_section_count_mismatch" };
     }
 
+    const bundleTaskMeta = Array.isArray(bundle.taskMeta) ? bundle.taskMeta : [];
+    if (bundle.taskMeta !== undefined || m.taskMetaSha256 !== undefined) {
+      if (!Array.isArray(bundle.taskMeta)) {
+        return { ok: false, status: 400, error: "missing_or_invalid_taskMeta" };
+      }
+      if (bundle.taskMeta.length !== m.taskMetaCount) {
+        return { ok: false, status: 400, error: "manifest_section_count_mismatch" };
+      }
+      if (m.taskMetaSha256 !== sha256Hex(canonicalStringify(bundle.taskMeta))) {
+        return { ok: false, status: 400, error: "manifest_checksum_mismatch", section: "taskMetaSha256" };
+      }
+    }
+
     const rawLines = bundle.traceJsonl
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -2057,7 +2631,7 @@ export class WorkHubService {
       if (!b || typeof b.id !== "string" || !b.company_id || !b.project_id || !b.issue_id || !b.principal_id) {
         return { ok: false, status: 400, error: "invalid_role_binding_record" };
       }
-      if (!["executor", "ai_reviewer", "observer"].includes(b.role)) {
+      if (!["planner", "executor", "reviewer", "ai_reviewer", "observer", "human_owner"].includes(b.role)) {
         return { ok: false, status: 400, error: `invalid_role_binding_role:${b.id}` };
       }
       if (roleBindingIds.has(b.id)) {
@@ -2190,6 +2764,18 @@ export class WorkHubService {
       }
     }
 
+    const seenTaskMeta = new Set();
+    for (const tm of bundleTaskMeta) {
+      if (!tm || typeof tm.issue_id !== "string" || !tm.company_id) {
+        return { ok: false, status: 400, error: "invalid_task_meta_record" };
+      }
+      if (seenTaskMeta.has(tm.issue_id)) {
+        duplicateKeyErrors.push(`Duplicate taskMeta issue_id: ${tm.issue_id}`);
+      } else {
+        seenTaskMeta.add(tm.issue_id);
+      }
+    }
+
     if (duplicateKeyErrors.length > 0) {
       return { ok: false, status: 400, error: "duplicate_bundle_key", details: duplicateKeyErrors };
     }
@@ -2262,6 +2848,14 @@ export class WorkHubService {
       const meta = metaByKey.get(eventCompositeKey(evt.companyId, evt.eventId));
       if (!meta || meta.originalServerSeq !== evt.serverSeq) {
         referentialErrors.push(`EventMeta for (${evt.companyId}, ${evt.eventId}) missing or originalServerSeq mismatches serverSeq`);
+      }
+    }
+    for (const tm of bundleTaskMeta) {
+      const task = taskByIssue.get(tm.issue_id);
+      if (!task) {
+        referentialErrors.push(`TaskMeta references unknown issue ${tm.issue_id}`);
+      } else if (tm.company_id !== task.company_id) {
+        referentialErrors.push(`TaskMeta ${tm.issue_id} company mismatch with task`);
       }
     }
     if (referentialErrors.length > 0) {
@@ -2369,6 +2963,7 @@ export class WorkHubService {
       "external_runs",
       "artifact_versions",
       "trace_events",
+      "task_workhub_meta",
     ].reduce((acc, tbl) => acc + Number(this.db.prepare(`SELECT count(*) AS cnt FROM ${tbl}`).get().cnt), 0);
 
     const conflicts = [];
@@ -2469,10 +3064,40 @@ export class WorkHubService {
       for (const b of bundle.roleBindings) {
         this.db
           .prepare(
-            `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, created_by, created_at, revoked_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, display_name, tool_type, note, created_by, created_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
-          .run(b.id, b.company_id, b.project_id, b.issue_id, b.principal_id, b.role, b.created_by, b.created_at, b.revoked_at ?? null);
+          .run(
+            b.id,
+            b.company_id,
+            b.project_id,
+            b.issue_id,
+            b.principal_id,
+            b.role,
+            b.display_name ?? null,
+            b.tool_type ?? null,
+            b.note ?? null,
+            b.created_by,
+            b.created_at,
+            b.revoked_at ?? null
+          );
+      }
+
+      for (const tm of Array.isArray(bundle.taskMeta) ? bundle.taskMeta : []) {
+        this.db
+          .prepare(
+            `INSERT INTO task_workhub_meta (issue_id, company_id, category, stage_label, next_action, updated_by, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            tm.issue_id,
+            tm.company_id,
+            tm.category ?? "general",
+            tm.stage_label ?? null,
+            tm.next_action ?? null,
+            tm.updated_by,
+            tm.updated_at
+          );
       }
 
       for (const s of bundle.sessions) {
@@ -2481,9 +3106,10 @@ export class WorkHubService {
         this.db
           .prepare(
             `INSERT INTO external_sessions (
-               session_id, company_id, project_id, issue_id, principal_id, role, tool_id, agent_id,
-               session_ref, sanitized_url, workdir, token_hash, auth_state, created_by, created_at, revoked_at, task_context_json
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
+               session_id, company_id, project_id, issue_id, principal_id, role, tool_id, tool_type, agent_id,
+               thread_id, device_id, session_ref, sanitized_url, workdir, deliverable_location, status_source,
+               token_hash, auth_state, created_by, created_at, revoked_at, task_context_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
           )
           .run(
             s.sessionId,
@@ -2493,10 +3119,15 @@ export class WorkHubService {
             s.principalId,
             s.role,
             s.toolId,
+            s.toolType ?? s.toolId,
             s.agentId,
+            s.threadId ?? null,
+            s.deviceId ?? null,
             s.sessionRef,
             s.sanitizedUrl ?? null,
             s.workdir ?? null,
+            s.deliverableLocation ?? null,
+            s.statusSource ?? "manual_registration",
             restoredAuthState,
             s.createdBy,
             s.createdAt,

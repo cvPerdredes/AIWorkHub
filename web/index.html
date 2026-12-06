@@ -2,90 +2,329 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>AI WorkHub Extension — Phase 0.5-B-R2</title>
-  <style>
-    :root { font-family: system-ui, -apple-system, sans-serif; color: #1a1f2c; background: #f6f8fb; }
-    body { margin: 0; padding: 20px; max-width: 1180px; margin-inline: auto; }
-    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; display: inline-block; }
-    .badge.ok { background: #dcfce7; color: #166534; }
-    .badge.warn { background: #fef3c7; color: #92400e; }
-    .badge.stale { background: #fee2e2; color: #991b1b; }
-    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
-    .full { grid-column: 1 / -1; }
-    .hidden { display: none; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
-    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #edf2f7; vertical-align: top; }
-    button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
-    button.secondary { background: #475569; }
-    button.approve { background: #16a34a; }
-    input { width: 100%; box-sizing: border-box; padding: 7px; border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 4px; margin-bottom: 10px; }
-    code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-size: 12px; }
-    .muted { color: #64748b; font-size: 12px; }
-    .error-text { color: #b91c1c; font-size: 13px; margin-top: 6px; }
-  </style>
+  <title>AI WorkHub — Personal AI Task Manager (V0.1)</title>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header>
+  <header class="topbar">
     <div>
-      <h1 style="margin:0;font-size:22px;">AI WorkHub Extension Service</h1>
-      <div class="muted">External-first Task Companion &bull; Explicit Owner Auth &bull; Managed Mode: <strong>DISABLED</strong></div>
+      <h1 class="brand-title">AI WorkHub</h1>
+      <div class="brand-sub">Personal AI Task Manager &bull; Paperclip Task Authority + External-First Workbench &bull; Managed Mode: <strong>DISABLED</strong></div>
     </div>
-    <div id="health-badges" style="display:flex;gap:8px;align-items:center;"></div>
+    <div id="health-badges" class="badges-row"></div>
   </header>
 
-  <section id="login-card" class="card" style="max-width:440px;margin:40px auto;">
-    <h2 style="margin-top:0;font-size:16px;">Human Owner Sign-In</h2>
-    <p class="muted">Business tasks, external sessions, and approvals require explicit Owner authentication. Session credentials remain in page memory only (never stored in host-shared cookies or persistent storage).</p>
+  <section id="login-card" class="card login-shell">
+    <h2 class="card-title">Human Owner Sign-In</h2>
+    <p class="muted">Tasks, external agent sessions, and human approvals require explicit Owner login. Credentials live strictly in page memory only and never use host-shared cookies or persistent storage.</p>
     <form id="login-form">
-      <label class="muted" for="login-username">Owner Username</label>
+      <label class="field-label" for="login-username">Owner Username</label>
       <input id="login-username" autocomplete="username" required />
-      <label class="muted" for="login-password">Password</label>
+      <label class="field-label" for="login-password">Password</label>
       <input id="login-password" type="password" autocomplete="current-password" required />
-      <button id="login-submit" type="submit">Sign In</button>
+      <div class="actions-row">
+        <button id="login-submit" type="submit">Sign In</button>
+      </div>
       <div id="login-error" class="error-text"></div>
     </form>
   </section>
 
   <div id="workspace-grid" class="grid hidden">
-    <section class="card">
-      <h2 style="margin-top:0;font-size:16px;">Paperclip Issues (Read-Only Authority)</h2>
-      <div id="issues-list" class="muted">Loading Paperclip issues...</div>
-    </section>
+    <nav class="nav-tabs" id="nav-tabs">
+      <button type="button" class="nav-tab active" data-view="dashboard">Dashboard</button>
+      <button type="button" class="nav-tab" data-view="projects">Projects &amp; Tasks</button>
+      <button type="button" class="nav-tab" data-view="agents">Agents &amp; Tools</button>
+      <button type="button" class="nav-tab" data-view="inbox">Inbox <span id="nav-inbox-count"></span></button>
+      <button type="button" class="nav-tab" data-view="timeline">Timeline &amp; Backup</button>
+    </nav>
 
-    <section class="card">
-      <h2 style="margin-top:0;font-size:16px;">Human Review &amp; Approval Inbox</h2>
-      <div id="inbox-list" class="muted">Loading pending artifacts...</div>
-    </section>
+    <div id="kpi-strip" class="kpi-strip"></div>
 
-    <section class="card full" id="issue-detail-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <h2 style="margin:0;font-size:16px;">Selected Issue — External Runs, AI Reviews &amp; Task Trace</h2>
-        <div>
-          <button id="export-btn" class="secondary" type="button">Export Trace Bundle</button>
+    <!-- VIEW 1: DASHBOARD -->
+    <div id="view-dashboard" class="view-panel">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Tasks At-a-Glance</h2>
+          <button type="button" id="refresh-btn" class="ghost">Refresh</button>
         </div>
-      </div>
-      <div id="issue-detail-body" class="muted" style="margin-top:10px;">Select an issue above.</div>
-    </section>
+        <div id="issues-list" class="muted">Loading tasks...</div>
+      </section>
 
-    <section class="card full">
-      <h2 style="margin-top:0;font-size:16px;">Record Manual Task Progress (R2 Task-level Trace)</h2>
-      <div style="display:grid;grid-template-columns:2fr 1fr auto;gap:10px;align-items:end;">
-        <div>
-          <label class="muted" for="prog-summary">Progress Summary</label>
-          <input id="prog-summary" placeholder="e.g. Verified ChatGPT analysis and handed off to Codex" />
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Actionable Inbox &amp; Approvals</h2>
+          <button type="button" id="dash-mark-read-btn" class="ghost">Mark All Read</button>
         </div>
-        <div>
-          <label class="muted" for="prog-note">Next Action Note</label>
-          <input id="prog-note" placeholder="Optional next step" />
+        <div id="inbox-list" class="muted">Loading inbox...</div>
+      </section>
+
+      <section class="card full" id="issue-detail-card">
+        <div class="card-head">
+          <h2 class="card-title">Selected Task — Participants, Runs, Artifacts &amp; Trace</h2>
+          <div class="actions-row">
+            <button id="export-btn" class="secondary" type="button">Export &amp; Download Backup</button>
+          </div>
         </div>
-        <div style="margin-bottom:10px;">
-          <button id="prog-submit" type="button">Log Manual Progress</button>
+        <div id="issue-detail-body" class="muted">Select a task above to inspect participants, external sessions, deliverables, and timeline.</div>
+      </section>
+
+      <section class="card full">
+        <h2 class="card-title">Record Manual Task Progress or Handoff</h2>
+        <div class="form-grid-3">
+          <div>
+            <label class="field-label" for="prog-summary">Progress / Handoff Summary</label>
+            <input id="prog-summary" placeholder="e.g. Reviewed draft section 2 and handed off implementation to Antigravity" />
+          </div>
+          <div>
+            <label class="field-label" for="prog-note">Next Action / Target Agent</label>
+            <input id="prog-note" placeholder="Optional next step or recipient ID" />
+          </div>
+          <div class="actions-row">
+            <button id="prog-submit" type="button">Log Progress</button>
+            <button id="handoff-submit" class="secondary" type="button">Log Handoff</button>
+          </div>
         </div>
-      </div>
-      <div id="export-preview" class="muted"></div>
-    </section>
+        <div id="export-preview" class="muted"></div>
+      </section>
+    </div>
+
+    <!-- VIEW 2: PROJECTS & TASKS -->
+    <div id="view-projects" class="view-panel hidden">
+      <section class="card">
+        <h2 class="card-title">Create Workspace &amp; Project</h2>
+        <form id="create-ws-form">
+          <label class="field-label" for="ws-name">Personal Workspace Name</label>
+          <input id="ws-name" placeholder="e.g. Research & Daily Engineering" required />
+          <button id="ws-submit" type="submit">Create Workspace</button>
+        </form>
+        <hr />
+        <form id="create-proj-form">
+          <label class="field-label" for="proj-company">Workspace</label>
+          <select id="proj-company" required></select>
+          <label class="field-label" for="proj-name">Project Name</label>
+          <input id="proj-name" placeholder="e.g. Paper Reading & V0.1 Experiments" required />
+          <button id="proj-submit" type="submit">Create Project</button>
+        </form>
+        <div id="proj-feedback" class="muted"></div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Create Task / Update Stage &amp; Move Project</h2>
+        <form id="create-task-form">
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="task-company">Workspace</label>
+              <select id="task-company" required></select>
+            </div>
+            <div>
+              <label class="field-label" for="task-project">Project</label>
+              <select id="task-project"></select>
+            </div>
+          </div>
+          <label class="field-label" for="task-title">Task Title</label>
+          <input id="task-title" placeholder="e.g. Implement literature survey synthesis" required />
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="task-category">Work Category</label>
+              <select id="task-category">
+                <option value="research">Research</option>
+                <option value="development">Development</option>
+                <option value="office">Office</option>
+                <option value="study">Study</option>
+                <option value="paper">Paper / Writing</option>
+                <option value="general">General</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="task-next-action">Next Action</label>
+              <input id="task-next-action" placeholder="e.g. Assign Antigravity executor" />
+            </div>
+          </div>
+          <button id="task-submit" type="submit">Create Task</button>
+        </form>
+        <hr />
+        <form id="move-task-form">
+          <h3 class="section-sub">Move Task / Update Paperclip Status</h3>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="move-task-id">Task</label>
+              <select id="move-task-id" required></select>
+            </div>
+            <div>
+              <label class="field-label" for="move-project-id">Target Project</label>
+              <select id="move-project-id"></select>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="move-status">Paperclip Status</label>
+              <select id="move-status">
+                <option value="">(keep unchanged)</option>
+                <option value="todo">todo</option>
+                <option value="in_progress">in_progress</option>
+                <option value="done">done</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="move-next-action">Next Action</label>
+              <input id="move-next-action" placeholder="Optional updated next action" />
+            </div>
+          </div>
+          <button id="move-submit" type="submit" class="secondary">Update Task</button>
+        </form>
+        <div id="task-feedback" class="muted"></div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Link Participant Role (Task Scope Only)</h2>
+        <form id="participant-form">
+          <label class="field-label" for="part-task-id">Task</label>
+          <select id="part-task-id" required></select>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="part-principal">Participant ID / Name</label>
+              <input id="part-principal" placeholder="e.g. codex-astra or owner" required />
+            </div>
+            <div>
+              <label class="field-label" for="part-role">Role</label>
+              <select id="part-role">
+                <option value="planner">planner</option>
+                <option value="executor">executor</option>
+                <option value="reviewer">reviewer</option>
+                <option value="ai_reviewer">ai_reviewer</option>
+                <option value="observer">observer</option>
+                <option value="human_owner">human_owner</option>
+              </select>
+            </div>
+          </div>
+          <label class="field-label" for="part-tool">AI Tool / Instance (Optional)</label>
+          <input id="part-tool" placeholder="e.g. ChatGPT Web / Codex-Astra / DSH / Workbuddy" />
+          <button id="part-submit" type="submit">Link Participant</button>
+          <div id="part-feedback" class="muted"></div>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Bind External Tool Session (Issues Scoped Reporting Token)</h2>
+        <form id="session-form">
+          <label class="field-label" for="sess-task-id">Task</label>
+          <select id="sess-task-id" required></select>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="sess-tool">Tool ID</label>
+              <input id="sess-tool" value="antigravity" required />
+            </div>
+            <div>
+              <label class="field-label" for="sess-role">Execution Role</label>
+              <select id="sess-role">
+                <option value="executor">executor</option>
+                <option value="ai_reviewer">ai_reviewer</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="sess-principal">Principal ID</label>
+              <input id="sess-principal" value="antigravity-local" required />
+            </div>
+            <div>
+              <label class="field-label" for="sess-agent">Agent Instance</label>
+              <input id="sess-agent" value="antigravity-agent" required />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="sess-thread">Thread / Session ID</label>
+              <input id="sess-thread" placeholder="Optional conversation or thread ID" />
+            </div>
+            <div>
+              <label class="field-label" for="sess-device">Device ID</label>
+              <input id="sess-device" placeholder="e.g. win10-workstation" />
+            </div>
+          </div>
+          <div class="form-grid-2">
+            <div>
+              <label class="field-label" for="sess-workdir">Workspace Directory</label>
+              <input id="sess-workdir" placeholder="e.g. D:\Workspace\Project" />
+            </div>
+            <div>
+              <label class="field-label" for="sess-url">Session Link (http/https)</label>
+              <input id="sess-url" placeholder="https://..." />
+            </div>
+          </div>
+          <label class="field-label" for="sess-deliverable">Deliverable Location</label>
+          <input id="sess-deliverable" placeholder="e.g. artifacts/report.md" />
+          <button id="sess-submit" type="submit">Create Scoped Session</button>
+          <div id="sess-token-output"></div>
+        </form>
+      </section>
+    </div>
+
+    <!-- VIEW 3: AGENTS & TOOLS -->
+    <div id="view-agents" class="view-panel single-col hidden">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">External Sessions, Tools &amp; Status Provenance</h2>
+          <span class="muted">Distinguishes manual_registration vs agent_reported self-reports</span>
+        </div>
+        <div id="agents-table-wrap" class="muted">Loading agents &amp; sessions...</div>
+        <div id="agent-reauth-output"></div>
+      </section>
+    </div>
+
+    <!-- VIEW 4: INBOX -->
+    <div id="view-inbox" class="view-panel single-col hidden">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Notifications &amp; Human Decisions</h2>
+          <div class="actions-row">
+            <select id="inbox-filter" class="compact-select">
+              <option value="all">All Notifications</option>
+              <option value="unread">Unread Only</option>
+              <option value="waiting">Waiting Review / Approval</option>
+              <option value="completed">Completed Runs</option>
+              <option value="alert">Blocked / Failed / Stale</option>
+            </select>
+            <button id="inbox-mark-all-btn" class="ghost" type="button">Mark All Read</button>
+          </div>
+        </div>
+        <div id="full-inbox-wrap" class="muted">Loading notifications...</div>
+      </section>
+    </div>
+
+    <!-- VIEW 5: TIMELINE & DATA -->
+    <div id="view-timeline" class="view-panel hidden">
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Backup &amp; Empty-DB Restore</h2>
+        </div>
+        <p class="muted">V0.1 supports full unfiltered bundle backups, preflight checks, empty-DB restore, and hot SQLite backups (`VACUUM INTO`). Restored external sessions start as <code>needs_reauthorization</code>.</p>
+        <div class="actions-row">
+          <button id="tl-download-backup-btn" type="button">Download Full .json Backup</button>
+          <button id="tl-sqlite-backup-btn" class="secondary" type="button">Create Hot SQLite Backup</button>
+        </div>
+        <div id="backup-result" class="muted"></div>
+        <hr />
+        <h3 class="section-sub">Preflight &amp; Restore from Backup File</h3>
+        <label class="field-label" for="restore-file-input">Select Exported Backup (.json)</label>
+        <input id="restore-file-input" type="file" accept=".json,application/json" />
+        <div class="actions-row">
+          <button id="restore-validate-btn" class="secondary" type="button">Preflight Validate</button>
+          <button id="restore-apply-btn" class="approve" type="button">Apply Empty-DB Restore</button>
+        </div>
+        <div id="restore-result" class="muted"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2 class="card-title">Recent Trace v0.2.1 Timeline</h2>
+          <select id="tl-issue-filter" class="compact-select">
+            <option value="">All Tasks</option>
+          </select>
+        </div>
+        <div id="timeline-table-wrap" class="muted">Loading timeline...</div>
+      </section>
+    </div>
   </div>
 
   <script src="/app.js"></script>

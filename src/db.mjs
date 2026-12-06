@@ -42,7 +42,10 @@ export function openWorkHubDb(dbPath) {
       project_id TEXT NOT NULL,
       issue_id TEXT NOT NULL,
       principal_id TEXT NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('executor', 'ai_reviewer', 'observer')),
+      role TEXT NOT NULL CHECK (role IN ('planner', 'executor', 'reviewer', 'ai_reviewer', 'observer', 'human_owner')),
+      display_name TEXT,
+      tool_type TEXT,
+      note TEXT,
       created_by TEXT NOT NULL,
       created_at TEXT NOT NULL,
       revoked_at TEXT
@@ -56,10 +59,15 @@ export function openWorkHubDb(dbPath) {
       principal_id TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('executor', 'ai_reviewer')),
       tool_id TEXT NOT NULL,
+      tool_type TEXT,
       agent_id TEXT NOT NULL,
+      thread_id TEXT,
+      device_id TEXT,
       session_ref TEXT NOT NULL,
       sanitized_url TEXT,
       workdir TEXT,
+      deliverable_location TEXT,
+      status_source TEXT NOT NULL DEFAULT 'manual_registration',
       token_hash TEXT UNIQUE,
       auth_state TEXT NOT NULL DEFAULT 'active' CHECK (auth_state IN ('active', 'revoked', 'needs_reauthorization')),
       created_by TEXT NOT NULL,
@@ -155,8 +163,31 @@ export function openWorkHubDb(dbPath) {
       detail TEXT NOT NULL,
       recorded_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS task_workhub_meta (
+      issue_id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'general',
+      stage_label TEXT,
+      next_action TEXT,
+      updated_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS inbox_read_state (
+      item_key TEXT PRIMARY KEY,
+      read_at TEXT NOT NULL
+    );
   `);
 
+  ensureColumn(db, "task_role_bindings", "display_name", "TEXT");
+  ensureColumn(db, "task_role_bindings", "tool_type", "TEXT");
+  ensureColumn(db, "task_role_bindings", "note", "TEXT");
+  ensureColumn(db, "external_sessions", "tool_type", "TEXT");
+  ensureColumn(db, "external_sessions", "thread_id", "TEXT");
+  ensureColumn(db, "external_sessions", "device_id", "TEXT");
+  ensureColumn(db, "external_sessions", "deliverable_location", "TEXT");
+  ensureColumn(db, "external_sessions", "status_source", "TEXT NOT NULL DEFAULT 'manual_registration'");
   ensureColumn(db, "external_sessions", "auth_state", "TEXT NOT NULL DEFAULT 'active'");
   ensureColumn(db, "trace_events", "original_server_seq", "INTEGER");
   ensureColumn(db, "trace_events", "run_projection_applied", "INTEGER NOT NULL DEFAULT 1");

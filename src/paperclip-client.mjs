@@ -3,12 +3,14 @@ export class PaperclipClient {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
-  async fetchJson(route) {
+  async fetchJson(route, opts = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 3500);
     try {
       const res = await fetch(`${this.baseUrl}${route}`, {
-        method: "GET",
+        method: opts.method ?? "GET",
+        headers: opts.body !== undefined ? { "content-type": "application/json" } : undefined,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
         signal: controller.signal,
       });
       const text = await res.text();
@@ -43,8 +45,29 @@ export class PaperclipClient {
     return this.fetchJson(`/api/companies/${encodeURIComponent(companyId)}/issues`);
   }
 
+  async listCompanyProjects(companyId) {
+    return this.fetchJson(`/api/companies/${encodeURIComponent(companyId)}/projects`);
+  }
+
   async listCompanies() {
     return this.fetchJson("/api/companies");
+  }
+
+  // Owner-only workspace/project/task orchestration proxies (NEVER reachable via external agent tokens)
+  async createCompany(body) {
+    return this.fetchJson("/api/companies", { method: "POST", body });
+  }
+
+  async createProject(companyId, body) {
+    return this.fetchJson(`/api/companies/${encodeURIComponent(companyId)}/projects`, { method: "POST", body });
+  }
+
+  async createIssue(companyId, body) {
+    return this.fetchJson(`/api/companies/${encodeURIComponent(companyId)}/issues`, { method: "POST", body });
+  }
+
+  async patchIssue(issueId, body) {
+    return this.fetchJson(`/api/issues/${encodeURIComponent(issueId)}`, { method: "PATCH", body });
   }
 }
 
