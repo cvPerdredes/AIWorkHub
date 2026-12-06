@@ -1,7 +1,7 @@
 param(
     [int]$Port = 3100,
-    [string]$DataDir = "D:\Workspace\AIWorkHub\workhub\data\paperclip-home",
-    [string]$PaperclipDir = "D:\Workspace\AIWorkHub\phase0\evidence\paperclip-source-v2026.1202.0",
+    [string]$DataDir = "",
+    [string]$PaperclipDir = "",
     [string]$LogPrefix = "paperclip-b1",
     [int]$TimeoutSeconds = 120,
     [switch]$Wait
@@ -10,6 +10,10 @@ param(
 $ErrorActionPreference = "Stop"
 
 $baseDir = Split-Path -Parent $PSScriptRoot
+if (-not $DataDir) { $DataDir = Join-Path $baseDir "data\paperclip-home" }
+if (-not $PaperclipDir) {
+    $PaperclipDir = if ($env:PAPERCLIP_SOURCE_DIR) { $env:PAPERCLIP_SOURCE_DIR } else { "D:\Workspace\AIWorkHub\phase0\evidence\paperclip-source-v2026.1202.0" }
+}
 $logDir = Join-Path $baseDir "data\logs"
 $pidFile = Join-Path $baseDir "data\paperclip-server.pid"
 New-Item -ItemType Directory -Force -Path $logDir, $DataDir, (Split-Path -Parent $pidFile) | Out-Null

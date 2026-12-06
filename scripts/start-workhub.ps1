@@ -1,12 +1,14 @@
 param(
     [int]$PaperclipPort = 3100,
     [int]$WorkHubPort = 3210,
-    [string]$DbPath = "D:\Workspace\AIWorkHub\workhub\data\workhub.sqlite",
-    [string]$PaperclipDataDir = "D:\Workspace\AIWorkHub\workhub\data\paperclip-home"
+    [string]$DbPath = "",
+    [string]$PaperclipDataDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 $baseDir = Split-Path -Parent $PSScriptRoot
+if (-not $DbPath) { $DbPath = Join-Path $baseDir "data\workhub.sqlite" }
+if (-not $PaperclipDataDir) { $PaperclipDataDir = Join-Path $baseDir "data\paperclip-home" }
 $logDir = Join-Path $baseDir "data\logs"
 $pidFile = Join-Path $baseDir "data\workhub-server.pid"
 New-Item -ItemType Directory -Force -Path $logDir, (Split-Path -Parent $DbPath), $PaperclipDataDir | Out-Null

@@ -3,7 +3,7 @@
 ## 1. 版本与源码基线
 
 - **工程仓库**：[D:\Workspace\AIWorkHub\workhub](file:///D:/Workspace/AIWorkHub/workhub)（独立 Git 仓库，主分支 `main`）
-- **里程碑 Tags**：`v0.1-a`、`v0.1-b`、`v0.1-c`
+- **里程碑 Tags**：`v0.1-a`、`v0.1-b`、`v0.1-c`、`v0.1-rc1`
 - **上游 Paperclip 固定基线**：
   - Version：`v2026.1202.0`
   - Commit：`1ffe1fecb0d2dab06987d89069fe502842f75d9b`

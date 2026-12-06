@@ -20,12 +20,14 @@ $env:WORKHUB_OWNER_PASSWORD = "请替换为强口令"
 node scripts/init-owner.mjs --username owner
 ```
 
-### 1.2 日常启动与状态查看
+### 1.2 日常启动与状态查看（均支持仓库内相对路径自动定位）
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/start-workhub.ps1
 powershell -ExecutionPolicy Bypass -File scripts/status-workhub.ps1
 ```
+
+> 若 Paperclip 上游源码未位于默认路径 `D:\Workspace\AIWorkHub\phase0\evidence\paperclip-source-v2026.1202.0`，可通过 `$env:PAPERCLIP_SOURCE_DIR` 或 `-PaperclipDir` 显式指定。
 
 默认本地访问地址：
 - **WorkHub Workbench UI**：`http://127.0.0.1:3210/`

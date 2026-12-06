@@ -38,6 +38,11 @@ powershell -ExecutionPolicy Bypass -File scripts/backup-all.ps1 `
 node scripts/backup-paperclip-pg.mjs --restore-check backups/backup-.../paperclip-db.sql.gz
 ```
 
+### 实测核验参考（`v0.1-rc1` E2E）
+- [backup-all.ps1](file:///D:/Workspace/AIWorkHub/workhub/scripts/backup-all.ps1) 生成 3 份配对产物：`workhub-bundle.json`（`aiworkhub.trace-bundle.v0.2.1-v0.1`）、`workhub-snapshot.sqlite` 与 `paperclip-db.sql.gz`。
+- `node scripts/backup-paperclip-pg.mjs --restore-check` 已实测将 PostgreSQL 逻辑转储还原至临时库并核验表行数后自动清理，返回 `ok: true`。
+- [restore-workhub.ps1](file:///D:/Workspace/AIWorkHub/workhub/scripts/restore-workhub.ps1) `-ValidateOnly` 已实测返回 `valid: true, restoreMode: "empty_target_full_restore"`。
+
 ---
 
 ## 3. WorkHub 空库校验与恢复

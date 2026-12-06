@@ -7,7 +7,8 @@
 | Phase 0.5-B R1/R2 P0-P1 | 取消隐式登录、回环监听、内存 Bearer 鉴权与双端凭据隔离、原位原子预检/回滚、单调序列与空库重授语义 | Phase 0.5-B R1/R2 |
 | R2-01 | 合法将 Issue 在同公司不同 Project 间移动后，保留历史事件与实体原 `project_id` 并在备份恢复时正确通过 | V0.1-A |
 | R2-02 | 全链路统一 `(companyId, eventId)` 复合事件主键并在 `v0.1` Bundle 显式记录 `eventMeta.companyId`（兼容导入 `r1`） | V0.1-A |
-| V0.1-B/C Workbench 缺陷修复 | 创建实体表单与 `refreshAll()` 异步时序同步、会话连续创建旧 Token 框清理、`human.task.handoff_recorded` 载荷契约对齐（`fromParticipant`/`toParticipant`/`summary`）、新建任务自动预选下拉框 | V0.1-C |
+| V0.1-B/C Workbench 缺陷修复 | 创建实体表单与 `refreshAll()` 异步时序同步、会话连续创建旧 Token 框清理、`human.task.handoff_recorded` 载荷契约对齐、新建任务自动预选下拉框 | V0.1-C |
+| V0.1-RC1 便携性与验收补全 | 日常 `.ps1` 相对路径默认定位、`v01-browser-e2e.test.mjs` 补全全部 5 视图截图、真实 CLI 主动汇报证据 JSON、`restore-workhub.ps1` 与隔离 `git archive` 验收支持 | V0.1-RC1 |
 
 ---
 

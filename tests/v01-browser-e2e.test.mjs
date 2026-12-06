@@ -8,18 +8,26 @@ import { createWorkHubServer } from "../src/server.mjs";
 import { createTestWorkspace, PAPERCLIP_URL, WORKHUB_CMD, WORKHUB_ROOT } from "./test-helpers.mjs";
 
 const execFileAsync = promisify(execFile);
-const coreRequire = createRequire("D:/Workspace/AIWorkHub/phase0/evidence/paperclip-source-v2026.1202.0/package.json");
+const PAPERCLIP_SOURCE_DIR =
+  process.env.PAPERCLIP_SOURCE_DIR ?? "D:/Workspace/AIWorkHub/phase0/evidence/paperclip-source-v2026.1202.0";
+const coreRequire = createRequire(path.join(PAPERCLIP_SOURCE_DIR, "package.json"));
 const { chromium } = coreRequire("@playwright/test");
 
 const TEST_DIR = createTestWorkspace("v01c-e2e-");
-const SCREENSHOTS_DIR = path.join(WORKHUB_ROOT, "docs", "screenshots");
+const DOCS_OUT_DIR = process.env.WORKHUB_E2E_OUTPUT_DIR
+  ? path.resolve(process.env.WORKHUB_E2E_OUTPUT_DIR)
+  : path.join(WORKHUB_ROOT, "docs");
+const SCREENSHOTS_DIR = path.join(DOCS_OUT_DIR, "screenshots");
+const EVIDENCE_DIR = path.join(DOCS_OUT_DIR, "evidence");
 mkdirSync(SCREENSHOTS_DIR, { recursive: true });
+mkdirSync(EVIDENCE_DIR, { recursive: true });
 
 const DB1 = path.join(TEST_DIR, "e2e-primary.sqlite");
 const LOG1 = path.join(TEST_DIR, "e2e-primary.log");
 const DB2 = path.join(TEST_DIR, "e2e-restored.sqlite");
 const LOG2 = path.join(TEST_DIR, "e2e-restored.log");
-const REPORT_OUT = path.join(WORKHUB_ROOT, "docs", "v01-e2e-report.json");
+const REPORT_OUT = path.join(DOCS_OUT_DIR, "v01-e2e-report.json");
+const REPORTING_OUT = path.join(EVIDENCE_DIR, "antigravity-active-reporting.json");
 
 const OWNER = {
   ownerId: "owner_v01c_e2e",
@@ -41,6 +49,7 @@ await srv1.start();
 const URL1 = "http://127.0.0.1:3255";
 
 let browser;
+const httpErrors = [];
 try {
   browser = await chromium.launch({ channel: "msedge", headless: true });
   const ctx = await browser.newContext({ viewport: { width: 1340, height: 920 }, acceptDownloads: true });
@@ -54,7 +63,6 @@ try {
     if (m.type() === "error") consoleErrors.push(m.text());
   });
   page.on("pageerror", (e) => pageErrors.push(String(e)));
-  const httpErrors = [];
   page.on("response", async (r) => {
     if (r.status() >= 400 && !r.url().endsWith("/v1/owner/me")) {
       let bodyText = "";
@@ -176,15 +184,49 @@ try {
   assert.ok(revToken.startsWith("wh_ext_"));
   assert.notEqual(agToken, browserOwnerToken);
 
+  // Capture Projects & Tasks view screenshot after Workspace, Project, Task, 3 participants, and 2 sessions
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-projects-tasks.png"), fullPage: true });
+
+  // Verify initial session statusSource provenance = manual_registration before CLI reporting
+  const agentsBeforeRes = await fetch(`${URL1}/v1/agents`, { headers: { authorization: `Bearer ${browserOwnerToken}` } });
+  assert.equal(agentsBeforeRes.status, 200);
+  const agentsBeforeJson = await agentsBeforeRes.json();
+  const agBefore = agentsBeforeJson.agents.find((s) => s.sessionId === agSessId);
+  assert.equal(agBefore?.statusSource, "manual_registration");
+
   // Step 4: Real Antigravity CLI active reporting following skills/workhub-report/SKILL.md (--token-file)
   const CLI_MJS = path.join(WORKHUB_ROOT, "src", "cli.mjs");
-  const runCli = async (cliArgs) => {
+  const sanitizeArgs = (cliArgs) => cliArgs.map((a) => String(a).replaceAll(TEST_DIR, "<E2E_TMP>"));
+  const cliTranscript = [];
+  const runCli = async (stepLabel, cliArgs) => {
     const { stdout } = await execFileAsync("cmd.exe", ["/c", WORKHUB_CMD, ...cliArgs], { encoding: "utf8" });
-    return JSON.parse(stdout);
+    const parsed = JSON.parse(stdout);
+    cliTranscript.push({
+      step: stepLabel,
+      launcher: "bin/workhub.cmd",
+      args: sanitizeArgs(cliArgs),
+      exitCode: 0,
+      eventId: parsed?.event?.eventId ?? null,
+      serverSeq: parsed?.event?.serverSeq ?? null,
+      eventType: parsed?.event?.eventType ?? null,
+      sha256: parsed?.event?.artifactVersion?.sha256 ?? null,
+    });
+    return parsed;
   };
-  const runNodeCli = async (cliArgs) => {
+  const runNodeCli = async (stepLabel, cliArgs) => {
     const { stdout } = await execFileAsync(process.execPath, [CLI_MJS, ...cliArgs], { encoding: "utf8" });
-    return JSON.parse(stdout);
+    const parsed = JSON.parse(stdout);
+    cliTranscript.push({
+      step: stepLabel,
+      launcher: "node src/cli.mjs",
+      args: sanitizeArgs(cliArgs),
+      exitCode: 0,
+      eventId: parsed?.event?.eventId ?? null,
+      serverSeq: parsed?.event?.serverSeq ?? null,
+      eventType: parsed?.event?.eventType ?? null,
+      sha256: parsed?.event?.artifactVersion?.sha256 ?? null,
+    });
+    return parsed;
   };
 
   const deliverablePath = path.join(TEST_DIR, "deliverable-v1.md");
@@ -192,8 +234,8 @@ try {
   const xssArtId = `art-v01-'"><img src=x onerror=window.__xss=1>`;
   const xssArtLabel = `<script>window.__xss=2</script> Literature Draft v1`;
 
-  await runCli(["report", "--url", URL1, "--session-id", agSessId, "--token-file", agTokFile, "--run-id", "run-ag-e2e", "--seq", "1", "--status", "started"]);
-  await runNodeCli([
+  await runCli("1_started", ["report", "--url", URL1, "--session-id", agSessId, "--token-file", agTokFile, "--run-id", "run-ag-e2e", "--seq", "1", "--status", "started"]);
+  await runNodeCli("2_publish_artifact", [
     "publish-artifact",
     "--url",
     URL1,
@@ -212,7 +254,7 @@ try {
     "--file",
     deliverablePath,
   ]);
-  await runNodeCli([
+  await runNodeCli("3_waiting_review", [
     "report",
     "--url",
     URL1,
@@ -231,7 +273,7 @@ try {
     "--summary",
     "Draft ready for Owner inspection",
   ]);
-  await runNodeCli([
+  await runNodeCli("4_ai_review", [
     "ai-review",
     "--url",
     URL1,
@@ -248,7 +290,7 @@ try {
     "--summary",
     "Astra verified citations and formatting",
   ]);
-  await runCli([
+  await runCli("5_completed", [
     "report",
     "--url",
     URL1,
@@ -267,9 +309,37 @@ try {
   ]);
   const ownerTokFile = path.join(TEST_DIR, "owner-session.token");
   writeFileSync(ownerTokFile, browserOwnerToken, "utf8");
-  const cliStatus = await runCli(["status", "--url", URL1, "--owner-session-file", ownerTokFile]);
+  const cliStatus = await runCli("6_owner_status", ["status", "--url", URL1, "--owner-session-file", ownerTokFile]);
   assert.equal(cliStatus.ownerId, OWNER.ownerId);
   assert.equal(cliStatus.paperclipReachable, true);
+
+  const agentsAfterRes = await fetch(`${URL1}/v1/agents`, { headers: { authorization: `Bearer ${browserOwnerToken}` } });
+  assert.equal(agentsAfterRes.status, 200);
+  const agentsAfterJson = await agentsAfterRes.json();
+  const agAfter = agentsAfterJson.agents.find((s) => s.sessionId === agSessId);
+  assert.equal(agAfter?.statusSource, "agent_reported");
+
+  writeFileSync(
+    REPORTING_OUT,
+    JSON.stringify(
+      {
+        capturedAt: new Date().toISOString(),
+        skillPath: "skills/workhub-report/SKILL.md",
+        taskId: createdTaskId,
+        taskIdentifier: createdTaskIdentifier,
+        executorSessionId: agSessId,
+        reviewerSessionId: revSessId,
+        statusSourceTransition: {
+          beforeCliReporting: agBefore?.statusSource,
+          afterCliReporting: agAfter?.statusSource,
+        },
+        secretHandling: "tokens supplied exclusively via --token-file / --owner-session-file; zero plaintext tokens logged",
+        steps: cliTranscript,
+      },
+      null,
+      2
+    )
+  );
 
   // Step 5 & 6: Inspect Agents & Tools (statusSource=agent_reported) & Inbox UI (completion + pending approval + unread badge)
   await page.locator('#nav-tabs button[data-view="dashboard"]').click();
@@ -298,7 +368,7 @@ try {
   // Capture Agents & Tools screenshot showing agent_reported provenance
   await page.locator('#nav-tabs button[data-view="agents"]').click();
   await page.locator("#agents-table-wrap").getByText("agent_reported").first().waitFor();
-  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-agents-timeline.png"), fullPage: true });
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-agents-tools.png"), fullPage: true });
 
   // Step 7 & 8: Back on Dashboard -> Log Handoff & Approve Version -> Verify Trace timeline + Dashboard screenshot
   await page.locator('#nav-tabs button[data-view="dashboard"]').click();
@@ -330,8 +400,9 @@ try {
   assert.ok(pcReqs >= 1);
   assert.equal(pcLeaks.length, 0);
 
-  // Step 9: Download actual .json backup via Timeline & Backup tab + test paired backup-all.ps1
+  // Step 9: Download actual .json backup via Timeline & Backup tab + capture screenshot + test paired backup-all.ps1
   await page.locator('#nav-tabs button[data-view="timeline"]').click();
+  await page.locator("#timeline-table-wrap").getByText("human.approval.recorded").first().waitFor();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     page.locator("#tl-download-backup-btn").click(),
@@ -340,6 +411,8 @@ try {
   await download.saveAs(uiBackupFile);
   const downloadedBundle = JSON.parse(readFileSync(uiBackupFile, "utf8"));
   assert.equal(downloadedBundle.format, "aiworkhub.trace-bundle.v0.2.1-v0.1");
+  await page.locator("#backup-result").getByText("Exported").waitFor();
+  await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-timeline-backup.png"), fullPage: true });
 
   const pairedOutDir = path.join(TEST_DIR, "paired-backup");
   const ownerPwFile = path.join(TEST_DIR, "owner-pw.token");
@@ -371,9 +444,10 @@ try {
     [path.join(WORKHUB_ROOT, "scripts", "backup-paperclip-pg.mjs"), "--restore-check", pgBackupFile],
     { encoding: "utf8" }
   );
-  assert.equal(JSON.parse(pgRestoreCheckOut).ok, true);
+  const pgRestoreCheck = JSON.parse(pgRestoreCheckOut);
+  assert.equal(pgRestoreCheck.ok, true);
 
-  // Step 10 & 11: Restore into clean EMPTY second WorkHub instance via UI, reauthorize session, continue progress & CLI reporting!
+  // Step 10 & 11: Validate via restore-workhub.ps1, restore into clean EMPTY second WorkHub instance via UI, reauthorize session, continue progress & CLI reporting!
   const srv2 = createWorkHubServer({
     port: 3256,
     host: "127.0.0.1",
@@ -384,7 +458,34 @@ try {
   });
   await srv2.start();
   const URL2 = "http://127.0.0.1:3256";
+  let restoreScriptValidate = null;
   try {
+    const { stdout: rsOut } = await execFileAsync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        path.join(WORKHUB_ROOT, "scripts", "restore-workhub.ps1"),
+        "-BundlePath",
+        path.join(pairedOutDir, "workhub-bundle.json"),
+        "-WorkHubUrl",
+        URL2,
+        "-Username",
+        OWNER.username,
+        "-PasswordFile",
+        ownerPwFile,
+        "-ValidateOnly",
+      ],
+      { encoding: "utf8" }
+    );
+    const valLine = rsOut
+      .split(/\r?\n/)
+      .find((l) => l.startsWith("Preflight Validation: "));
+    assert.ok(valLine, `Unexpected restore-workhub.ps1 output: ${rsOut}`);
+    restoreScriptValidate = JSON.parse(valLine.slice("Preflight Validation: ".length));
+    assert.equal(restoreScriptValidate.valid, true);
     const page2 = await ctx.newPage();
     page2.on("console", (m) => {
       if (m.type() === "error") consoleErrors.push(`page2: ${m.text()}`);
@@ -414,7 +515,7 @@ try {
     writeFileSync(newAgTokFile, newAgTok, "utf8");
 
     // Continue post-restore Antigravity CLI event & Owner UI progress event
-    await runCli([
+    await runCli("7_post_restore_started", [
       "report",
       "--url",
       URL2,
@@ -456,6 +557,13 @@ try {
     revSessId,
     exportedEventCount: downloadedBundle.manifest.eventCount,
     pairedBackupFiles: bkManifest.files,
+    pgRestoreCheck,
+    restoreScriptValidate,
+    statusSourceTransition: {
+      before: agBefore?.statusSource,
+      after: agAfter?.statusSource,
+    },
+    activeReportingEvidence: path.relative(WORKHUB_ROOT, REPORTING_OUT),
     paperclipCredentialLeaks: pcLeaks.length,
     paperclipRequestsObserved: pcReqs,
     xssImgCount: domSecurity.imgCount,
@@ -463,8 +571,10 @@ try {
     pageErrorsCount: pageErrors.length,
     screenshots: [
       path.join(SCREENSHOTS_DIR, "v01-dashboard.png"),
+      path.join(SCREENSHOTS_DIR, "v01-projects-tasks.png"),
+      path.join(SCREENSHOTS_DIR, "v01-agents-tools.png"),
       path.join(SCREENSHOTS_DIR, "v01-inbox-approval.png"),
-      path.join(SCREENSHOTS_DIR, "v01-agents-timeline.png"),
+      path.join(SCREENSHOTS_DIR, "v01-timeline-backup.png"),
     ],
     pass: true,
   };

@@ -1,11 +1,12 @@
 param(
     [int]$Port = 3100,
     [int]$PgPort = 54329,
-    [string]$DataDir = "D:\Workspace\AIWorkHub\workhub\data\paperclip-home"
+    [string]$DataDir = ""
 )
 
 $ErrorActionPreference = "Continue"
 $baseDir = Split-Path -Parent $PSScriptRoot
+if (-not $DataDir) { $DataDir = Join-Path $baseDir "data\paperclip-home" }
 $pidFile = Join-Path $baseDir "data\paperclip-server.pid"
 
 if (Test-Path $pidFile) {
