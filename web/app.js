@@ -4,6 +4,7 @@ let cachedWorkbench = null;
 let cachedInbox = null;
 let cachedAgents = null;
 let cachedTimeline = null;
+let cachedOwner = null;
 // P1-01: Hold Owner session token strictly in page memory; never persist to cookies or Web Storage.
 let ownerSessionToken = null;
 
@@ -729,6 +730,7 @@ async function refreshAll(cachedHealth = null, cachedOwner = null) {
   cachedInbox = inboxRes.json;
   cachedAgents = agentsRes.json;
   cachedTimeline = tlRes.json;
+  cachedOwner = meRes.json.owner ?? null;
 
   renderBadges({ health: healthRes.json, workbench: cachedWorkbench, owner: meRes.json.owner });
   renderKpis(cachedWorkbench, cachedAgents, cachedInbox);
@@ -839,7 +841,11 @@ async function submitTaskHumanEvent(eventType) {
   if (!summary) return;
   const payload =
     eventType === "human.task.handoff_recorded"
-      ? { summary, reason: summary, ...(note ? { toActorId: note } : {}) }
+      ? {
+          fromParticipant: cachedOwner?.ownerId ?? "human_owner",
+          toParticipant: note || "next-participant",
+          summary,
+        }
       : { summary, ...(note ? { statusNote: note } : {}) };
   await api(`/v1/issues/${encodeURIComponent(selectedIssueId)}/human-events`, {
     method: "POST",
@@ -961,9 +967,9 @@ document.getElementById("create-ws-form").addEventListener("submit", async (e) =
   const name = document.getElementById("ws-name").value.trim();
   const fb = document.getElementById("proj-feedback");
   const res = await api("/v1/workspaces", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }) });
-  fb.textContent = res.ok ? `Workspace created: ${res.json.name}` : `Error: ${res.json?.error ?? res.status}`;
   if (res.ok) document.getElementById("ws-name").value = "";
   await refreshAll();
+  fb.textContent = res.ok ? `Workspace created: ${res.json.name}` : `Error: ${res.json?.error ?? res.status}`;
 });
 
 document.getElementById("create-proj-form").addEventListener("submit", async (e) => {
@@ -972,9 +978,9 @@ document.getElementById("create-proj-form").addEventListener("submit", async (e)
   const name = document.getElementById("proj-name").value.trim();
   const fb = document.getElementById("proj-feedback");
   const res = await api("/v1/projects", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ companyId, name }) });
-  fb.textContent = res.ok ? `Project created: ${res.json.name}` : `Error: ${res.json?.error ?? res.status}`;
   if (res.ok) document.getElementById("proj-name").value = "";
   await refreshAll();
+  fb.textContent = res.ok ? `Project created: ${res.json.name}` : `Error: ${res.json?.error ?? res.status}`;
 });
 
 document.getElementById("create-task-form").addEventListener("submit", async (e) => {
@@ -990,13 +996,19 @@ document.getElementById("create-task-form").addEventListener("submit", async (e)
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ companyId, projectId, title, category, nextAction, status: "in_progress" }),
   });
-  fb.textContent = res.ok ? `Task created: ${res.json.identifier} (${res.json.title})` : `Error: ${res.json?.error ?? res.status}`;
   if (res.ok) {
     selectedIssueId = res.json.id;
     document.getElementById("task-title").value = "";
     document.getElementById("task-next-action").value = "";
   }
   await refreshAll();
+  if (res.ok) {
+    for (const selId of ["move-task-id", "part-task-id", "sess-task-id"]) {
+      const selEl = document.getElementById(selId);
+      if (selEl) selEl.value = res.json.id;
+    }
+  }
+  fb.textContent = res.ok ? `Task created: ${res.json.identifier} (${res.json.title})` : `Error: ${res.json?.error ?? res.status}`;
 });
 
 document.getElementById("move-task-form").addEventListener("submit", async (e) => {
@@ -1015,8 +1027,8 @@ document.getElementById("move-task-form").addEventListener("submit", async (e) =
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  fb.textContent = res.ok ? `Task updated.` : `Error: ${res.json?.error ?? res.status}`;
   await refreshAll();
+  fb.textContent = res.ok ? `Task updated.` : `Error: ${res.json?.error ?? res.status}`;
 });
 
 document.getElementById("participant-form").addEventListener("submit", async (e) => {
@@ -1031,12 +1043,12 @@ document.getElementById("participant-form").addEventListener("submit", async (e)
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ principalId, role, toolType }),
   });
-  fb.textContent = res.ok ? `Linked ${principalId} (${role}).` : `Error: ${res.json?.error ?? res.status}`;
   if (res.ok) {
     document.getElementById("part-principal").value = "";
     document.getElementById("part-tool").value = "";
   }
   await refreshAll();
+  fb.textContent = res.ok ? `Linked ${principalId} (${role}).` : `Error: ${res.json?.error ?? res.status}`;
 });
 
 document.getElementById("session-form").addEventListener("submit", async (e) => {
@@ -1055,11 +1067,13 @@ document.getElementById("session-form").addEventListener("submit", async (e) => 
     deliverableLocation: document.getElementById("sess-deliverable").value.trim() || undefined,
   };
   const out = document.getElementById("sess-token-output");
+  out.textContent = "Creating session...";
   const res = await api("/v1/sessions", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
+  await refreshAll();
   if (res.ok && res.json?.token) {
     out.replaceChildren(
       el("div", { className: "ok-text", textContent: `Session ${res.json.session.sessionId} created. Store this token securely (shown once, never store in agent code):` }),
@@ -1071,7 +1085,6 @@ document.getElementById("session-form").addEventListener("submit", async (e) => 
   } else {
     out.replaceChildren(el("div", { className: "error-text", textContent: `Session creation failed: ${res.json?.error ?? res.status}` }));
   }
-  await refreshAll();
 });
 
 void checkAuthAndRender();

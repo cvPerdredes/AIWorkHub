@@ -9,3 +9,4 @@ backups/
 .env
 tmp/
 evidence/runtime-logs/
+docs/v01-hashes.sha256.txt

@@ -1,0 +1,37 @@
+{
+  "verifiedAt": "2026-12-06T09:02:22.048Z",
+  "browser": "158.0.4370.61",
+  "paperclipHeartbeatRuns": 0,
+  "createdTaskId": "b148aeed-df6e-419a-8c6c-08342f2a62c5",
+  "agSessId": "sess_db29dd0f-bdeb-4387-a2d3-19e86acd1fc2",
+  "revSessId": "sess_5e929891-1f79-472f-8f67-e47f92be0709",
+  "exportedEventCount": 7,
+  "pairedBackupFiles": [
+    {
+      "name": "workhub-bundle.json",
+      "bytes": 20113,
+      "sha256": "29649598db8019427a0bd0beeba39469658a5e0c6a221dcbf6aa6decedfacfda"
+    },
+    {
+      "name": "workhub-snapshot.sqlite",
+      "bytes": 139264,
+      "sha256": "c5e95009be83fe84d6f5f007a9b7d0f5421a98f1969b0a98520507e1173d0cb6"
+    },
+    {
+      "name": "paperclip-db.sql.gz",
+      "bytes": 115748,
+      "sha256": "78a00d0d61453b8046f242f576d528cdf9ba940f3127c2f471f70cec656d545e"
+    }
+  ],
+  "paperclipCredentialLeaks": 0,
+  "paperclipRequestsObserved": 1056,
+  "xssImgCount": 0,
+  "consoleErrorsCount": 0,
+  "pageErrorsCount": 0,
+  "screenshots": [
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-dashboard.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-inbox-approval.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-agents-timeline.png"
+  ],
+  "pass": true
+}

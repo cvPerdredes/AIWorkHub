@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PAPERCLIP_ROOT = process.env.PAPERCLIP_SOURCE_DIR ?? "D:\\Workspace\\AIWorkHub\\phase0\\evidence\\paperclip-source-v2026.1202.0";
 const require = createRequire(path.join(PAPERCLIP_ROOT, "packages", "db", "package.json"));
-const { default: EmbeddedPostgres } = require("embedded-postgres");
 const postgres = require("postgres");
 
 const backupLib = await import(
@@ -20,16 +19,16 @@ const backupLib = await import(
 
 const mode = process.argv[2];
 const targetArg = process.argv[3];
+const pgPort = Number(process.env.PAPERCLIP_PG_PORT ?? 54329);
+const baseConnStr = process.env.PAPERCLIP_DATABASE_URL ?? `postgres://paperclip:paperclip@127.0.0.1:${pgPort}/paperclip`;
 
 if (mode === "--backup") {
   const backupOutFile = path.resolve(targetArg ?? path.resolve(__dirname, "../backups/paperclip-db.sql.gz"));
-  const pgPort = Number(process.env.PAPERCLIP_PG_PORT ?? 54329);
-  const connStr = process.env.PAPERCLIP_DATABASE_URL ?? `postgres://paperclip:paperclip@127.0.0.1:${pgPort}/paperclip`;
   const tempDir = path.join(path.dirname(backupOutFile), ".pg-tmp");
   mkdirSync(tempDir, { recursive: true });
   try {
     const res = await backupLib.runDatabaseBackup({
-      connectionString: connStr,
+      connectionString: baseConnStr,
       backupDir: tempDir,
       retention: { dailyDays: 7, weeklyWeeks: 4, monthlyMonths: 3 },
       filenamePrefix: "paperclip",
@@ -45,26 +44,22 @@ if (mode === "--backup") {
 } else if (mode === "--restore-check") {
   const backupFile = path.resolve(targetArg ?? "");
   assert.ok(backupFile && existsSync(backupFile), `Backup file missing: ${backupFile}`);
-  const restoreDbDir = path.resolve(__dirname, "../data/paperclip-restore-verify-tmp");
-  rmSync(restoreDbDir, { recursive: true, force: true });
-  mkdirSync(restoreDbDir, { recursive: true });
-  const RESTORE_PORT = 54331;
-  const pg = new EmbeddedPostgres({
-    databaseDir: restoreDbDir,
-    port: RESTORE_PORT,
-    user: "paperclip",
-    password: "paperclip",
-    persistent: true,
-  });
-  let started = false;
+
+  const tempDbName = `paperclip_restore_check_${Date.now()}`;
+  const adminUrl = new URL(baseConnStr);
+  adminUrl.pathname = "/postgres";
+  const restoreUrl = new URL(baseConnStr);
+  restoreUrl.pathname = `/${tempDbName}`;
+
+  const adminSql = postgres(adminUrl.toString(), { max: 1, connect_timeout: 10 });
   try {
-    await pg.initialise();
-    await pg.start();
-    started = true;
-    await pg.createDatabase("paperclip_restore");
-    const connStr = `postgres://paperclip:paperclip@127.0.0.1:${RESTORE_PORT}/paperclip_restore`;
-    await backupLib.runDatabaseRestore({ connectionString: connStr, backupFile, connectTimeoutSeconds: 10 });
-    const sql = postgres(connStr, { max: 1, connect_timeout: 10 });
+    await adminSql.unsafe(`CREATE DATABASE "${tempDbName}"`);
+    await backupLib.runDatabaseRestore({
+      connectionString: restoreUrl.toString(),
+      backupFile,
+      connectTimeoutSeconds: 10,
+    });
+    const sql = postgres(restoreUrl.toString(), { max: 1, connect_timeout: 10 });
     try {
       const companies = await sql`SELECT count(*)::int AS cnt FROM companies`;
       const projects = await sql`SELECT count(*)::int AS cnt FROM projects`;
@@ -75,6 +70,7 @@ if (mode === "--backup") {
           {
             ok: true,
             backupFile,
+            verifiedDatabase: tempDbName,
             restoredCounts: {
               companies: companies[0].cnt,
               projects: projects[0].cnt,
@@ -90,8 +86,14 @@ if (mode === "--backup") {
       await sql.end();
     }
   } finally {
-    if (started) await pg.stop();
-    rmSync(restoreDbDir, { recursive: true, force: true });
+    try {
+      await adminSql.unsafe(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${tempDbName}' AND pid <> pg_backend_pid()`
+      );
+      await adminSql.unsafe(`DROP DATABASE IF EXISTS "${tempDbName}"`);
+    } finally {
+      await adminSql.end();
+    }
   }
 } else {
   console.error("Usage: node backup-paperclip-pg.mjs --backup <out.sql.gz> | --restore-check <in.sql.gz>");

@@ -24,11 +24,10 @@ $loginRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/owner/login" -Co
 $headers = @{ Authorization = "Bearer $($loginRes.sessionToken)" }
 
 try {
-    # 2. Export WorkHub JSON Bundle (preserve exact JSON bytes without ConvertTo-Json escaping drift)
+    # 2. Export WorkHub JSON Bundle (preserve exact UTF-8 bytes without PowerShell encoding drift)
     $bundlePath = Join-Path $OutDir "workhub-bundle.json"
-    $rawBundleResp = Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$WorkHubUrl/v1/traces/export" -Headers $headers
-    [System.IO.File]::WriteAllText($bundlePath, $rawBundleResp.Content, [System.Text.UTF8Encoding]::new($false))
-    $bundle = $rawBundleResp.Content | ConvertFrom-Json
+    Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$WorkHubUrl/v1/traces/export" -Headers $headers -OutFile $bundlePath
+    $bundle = Get-Content -Raw -Encoding UTF8 $bundlePath | ConvertFrom-Json
 
     # 3. Create WorkHub SQLite Hot Backup (VACUUM INTO)
     $sqlitePath = Join-Path $OutDir "workhub-snapshot.sqlite"
