@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AI WorkHub Extension — Phase 0.5-B-R2</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, sans-serif; color: #1a1f2c; background: #f6f8fb; }
+    body { margin: 0; padding: 20px; max-width: 1180px; margin-inline: auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e2e8f0; display: inline-block; }
+    .badge.ok { background: #dcfce7; color: #166534; }
+    .badge.warn { background: #fef3c7; color: #92400e; }
+    .badge.stale { background: #fee2e2; color: #991b1b; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+    .full { grid-column: 1 / -1; }
+    .hidden { display: none; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #edf2f7; vertical-align: top; }
+    button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+    button.secondary { background: #475569; }
+    button.approve { background: #16a34a; }
+    input { width: 100%; box-sizing: border-box; padding: 7px; border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 4px; margin-bottom: 10px; }
+    code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-size: 12px; }
+    .muted { color: #64748b; font-size: 12px; }
+    .error-text { color: #b91c1c; font-size: 13px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 style="margin:0;font-size:22px;">AI WorkHub Extension Service</h1>
+      <div class="muted">External-first Task Companion &bull; Explicit Owner Auth &bull; Managed Mode: <strong>DISABLED</strong></div>
+    </div>
+    <div id="health-badges" style="display:flex;gap:8px;align-items:center;"></div>
+  </header>
+
+  <section id="login-card" class="card" style="max-width:440px;margin:40px auto;">
+    <h2 style="margin-top:0;font-size:16px;">Human Owner Sign-In</h2>
+    <p class="muted">Business tasks, external sessions, and approvals require explicit Owner authentication. Session credentials remain in page memory only (never stored in host-shared cookies or persistent storage).</p>
+    <form id="login-form">
+      <label class="muted" for="login-username">Owner Username</label>
+      <input id="login-username" autocomplete="username" required />
+      <label class="muted" for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password" required />
+      <button id="login-submit" type="submit">Sign In</button>
+      <div id="login-error" class="error-text"></div>
+    </form>
+  </section>
+
+  <div id="workspace-grid" class="grid hidden">
+    <section class="card">
+      <h2 style="margin-top:0;font-size:16px;">Paperclip Issues (Read-Only Authority)</h2>
+      <div id="issues-list" class="muted">Loading Paperclip issues...</div>
+    </section>
+
+    <section class="card">
+      <h2 style="margin-top:0;font-size:16px;">Human Review &amp; Approval Inbox</h2>
+      <div id="inbox-list" class="muted">Loading pending artifacts...</div>
+    </section>
+
+    <section class="card full" id="issue-detail-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;">Selected Issue — External Runs, AI Reviews &amp; Task Trace</h2>
+        <div>
+          <button id="export-btn" class="secondary" type="button">Export Trace Bundle</button>
+        </div>
+      </div>
+      <div id="issue-detail-body" class="muted" style="margin-top:10px;">Select an issue above.</div>
+    </section>
+
+    <section class="card full">
+      <h2 style="margin-top:0;font-size:16px;">Record Manual Task Progress (R2 Task-level Trace)</h2>
+      <div style="display:grid;grid-template-columns:2fr 1fr auto;gap:10px;align-items:end;">
+        <div>
+          <label class="muted" for="prog-summary">Progress Summary</label>
+          <input id="prog-summary" placeholder="e.g. Verified ChatGPT analysis and handed off to Codex" />
+        </div>
+        <div>
+          <label class="muted" for="prog-note">Next Action Note</label>
+          <input id="prog-note" placeholder="Optional next step" />
+        </div>
+        <div style="margin-bottom:10px;">
+          <button id="prog-submit" type="button">Log Manual Progress</button>
+        </div>
+      </div>
+      <div id="export-preview" class="muted"></div>
+    </section>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

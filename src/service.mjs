@@ -1,0 +1,2619 @@
+import { randomUUID } from "node:crypto";
+import { withImmediateTransaction } from "./db.mjs";
+import { generateSessionToken, hashToken, sanitizeExternalUrl } from "./auth.mjs";
+import { buildTaskContextSnapshot } from "./paperclip-client.mjs";
+import {
+  canonicalStringify,
+  sha256Hex,
+  validateCanonicalTrace,
+  validateExternalIngest,
+  validateHumanIngest,
+} from "./trace-validator.mjs";
+
+const TERMINAL_RUN_STATES = new Set(["completed_reported", "failed", "cancelled"]);
+export const DEFAULT_MAX_PRODUCER_SEQ_JUMP = 1000;
+export const MAX_GAP_RANGES = 128;
+
+export function eventCompositeKey(companyId, eventId) {
+  return `${companyId}\0${eventId}`;
+}
+
+function computeEffectiveRunState(runRow, nowMs, staleTtlMs) {
+  if (runRow.is_terminal === 1) {
+    return runRow.run_state;
+  }
+  const lastMs = Date.parse(runRow.last_reported_at);
+  if (!Number.isFinite(lastMs)) {
+    return "unknown";
+  }
+  if (nowMs - lastMs > staleTtlMs) {
+    return "stale";
+  }
+  return runRow.run_state;
+}
+
+export function parseGapRanges(jsonStr) {
+  if (!jsonStr) return [];
+  const raw = JSON.parse(jsonStr);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item) => Array.isArray(item) && item.length === 2 && Number.isInteger(item[0]) && Number.isInteger(item[1]))
+    .map(([a, b]) => [a, b]);
+}
+
+export function addGapRange(ranges, fromSeq, toSeq, maxRanges = MAX_GAP_RANGES) {
+  if (fromSeq > toSeq) {
+    return { ok: true, ranges };
+  }
+  const next = ranges.map(([a, b]) => [a, b]);
+  next.push([fromSeq, toSeq]);
+  next.sort((x, y) => x[0] - y[0]);
+
+  const merged = [];
+  for (const [a, b] of next) {
+    if (merged.length === 0 || merged[merged.length - 1][1] + 1 < a) {
+      merged.push([a, b]);
+    } else {
+      merged[merged.length - 1][1] = Math.max(merged[merged.length - 1][1], b);
+    }
+  }
+  if (merged.length > maxRanges) {
+    return { ok: false, status: 400, error: "sequence_gap_limit_exceeded" };
+  }
+  return { ok: true, ranges: merged };
+}
+
+export function fillGapSeq(ranges, seq) {
+  const out = [];
+  for (const [a, b] of ranges) {
+    if (seq < a || seq > b) {
+      out.push([a, b]);
+    } else if (a === b) {
+      // Single-element range removed
+    } else if (seq === a) {
+      out.push([a + 1, b]);
+    } else if (seq === b) {
+      out.push([a, b - 1]);
+    } else {
+      out.push([a, seq - 1], [seq + 1, b]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Unified deterministic idempotency hash shared across live ingest and bundle restore.
+ * Never includes server-assigned serverSeq or recordedAt.
+ */
+export function computeExternalIdempotencyHash({
+  principalId,
+  sessionId,
+  runId,
+  eventType,
+  producerSeq,
+  occurredAt,
+  artifactMeta,
+  payload,
+}) {
+  if (eventType === "external.artifact.published") {
+    return sha256Hex(
+      canonicalStringify({
+        kind: "external",
+        principalId,
+        sessionId,
+        runId,
+        eventType,
+        producerSeq: producerSeq ?? null,
+        occurredAt,
+        artifact: {
+          label: artifactMeta?.label ?? null,
+          sha256: artifactMeta?.sha256 ?? null,
+          mediaType: artifactMeta?.mediaType ?? null,
+        },
+      })
+    );
+  }
+  return sha256Hex(
+    canonicalStringify({
+      kind: "external",
+      principalId,
+      sessionId,
+      runId,
+      eventType,
+      producerSeq: producerSeq ?? null,
+      occurredAt,
+      payload,
+    })
+  );
+}
+
+export function computeHumanTaskIdempotencyHash({
+  principalId,
+  issueId,
+  eventType,
+  occurredAt,
+  externalSessionId,
+  payload,
+}) {
+  return sha256Hex(
+    canonicalStringify({
+      kind: "human_task",
+      principalId,
+      issueId,
+      eventType,
+      occurredAt,
+      externalSessionId: externalSessionId ?? null,
+      payload,
+    })
+  );
+}
+
+export function computeHumanDecisionIdempotencyHash({
+  principalId,
+  issueId,
+  eventType,
+  occurredAt,
+  artifactVersionId,
+  decision,
+  comment,
+}) {
+  return sha256Hex(
+    canonicalStringify({
+      kind: "human_decision",
+      principalId,
+      issueId,
+      eventType,
+      occurredAt,
+      artifactVersionId,
+      decision,
+      comment: comment ?? null,
+    })
+  );
+}
+
+export function computeCanonicalEventIdempotencyHash(evt) {
+  if (evt.executionMode === "external") {
+    return computeExternalIdempotencyHash({
+      principalId: evt.actor?.principalId,
+      sessionId: evt.externalSessionId,
+      runId: evt.runId,
+      eventType: evt.eventType,
+      producerSeq: evt.producerSeq ?? null,
+      occurredAt: evt.occurredAt,
+      artifactMeta: evt.artifactVersion,
+      payload: evt.payload,
+    });
+  }
+  if (evt.eventType === "human.review.recorded" || evt.eventType === "human.approval.recorded") {
+    return computeHumanDecisionIdempotencyHash({
+      principalId: evt.actor?.principalId,
+      issueId: evt.issueId,
+      eventType: evt.eventType,
+      occurredAt: evt.occurredAt,
+      artifactVersionId: evt.payload?.artifactVersionId,
+      decision: evt.payload?.decision,
+      comment: evt.payload?.comment ?? null,
+    });
+  }
+  if (evt.executionMode === "human_manual") {
+    return computeHumanTaskIdempotencyHash({
+      principalId: evt.actor?.principalId,
+      issueId: evt.issueId,
+      eventType: evt.eventType,
+      occurredAt: evt.occurredAt,
+      externalSessionId: evt.externalSessionId ?? null,
+      payload: evt.payload,
+    });
+  }
+  return sha256Hex(
+    canonicalStringify({
+      kind: evt.executionMode,
+      principalId: evt.actor?.principalId,
+      issueId: evt.issueId,
+      eventType: evt.eventType,
+      occurredAt: evt.occurredAt,
+      payload: evt.payload,
+    })
+  );
+}
+
+/**
+ * Deterministic replay engine for M2-1 consistency verification:
+ * Reconstructs expected run projections, artifact states, and event application flags
+ * strictly from canonical Trace events in originalServerSeq order.
+ */
+function replayCanonicalEventsForBundle({ parsedEvents, sessionsById, maxProducerSeqJump }) {
+  const ordered = [...parsedEvents].sort((a, b) => a.serverSeq - b.serverSeq);
+  const runs = new Map();
+  const artifacts = new Map();
+  const eventEffects = new Map();
+  const errors = [];
+
+  for (const evt of ordered) {
+    const t = evt.eventType;
+    if (evt.executionMode === "external") {
+      const sess = sessionsById.get(evt.externalSessionId);
+      if (!sess) {
+        errors.push(`Event ${evt.eventId} references unknown session ${evt.externalSessionId}`);
+        continue;
+      }
+      if (sess.companyId !== evt.companyId || sess.issueId !== evt.issueId || sess.projectId !== evt.projectId) {
+        errors.push(`Event ${evt.eventId} company/project/issue does not match session ${evt.externalSessionId}`);
+        continue;
+      }
+      if (sess.principalId !== evt.actor?.principalId || sess.role !== evt.actor?.assignedRole) {
+        errors.push(`Event ${evt.eventId} actor/role mismatch with session ${evt.externalSessionId}`);
+        continue;
+      }
+      if (sess.role === "executor" && t === "ai.review.recorded") {
+        errors.push(`Event ${evt.eventId} illegal executor ai.review.recorded`);
+        continue;
+      }
+      if (sess.role === "ai_reviewer" && t === "external.review.requested") {
+        errors.push(`Event ${evt.eventId} illegal ai_reviewer external.review.requested`);
+        continue;
+      }
+    }
+
+    if (t === "external.run.started") {
+      if (runs.has(evt.runId)) {
+        errors.push(`Duplicate external.run.started for run ${evt.runId}`);
+        continue;
+      }
+      if (!Number.isInteger(evt.producerSeq) || evt.producerSeq < 1) {
+        errors.push(`Run ${evt.runId} start has invalid producerSeq ${evt.producerSeq}`);
+        continue;
+      }
+      if (evt.producerSeq > maxProducerSeqJump) {
+        errors.push(`Run ${evt.runId} start producerSeq ${evt.producerSeq} exceeds maxProducerSeqJump`);
+        continue;
+      }
+      let gaps = [];
+      if (evt.producerSeq > 1) {
+        const res = addGapRange(gaps, 1, evt.producerSeq - 1);
+        if (!res.ok) {
+          errors.push(`Run ${evt.runId} exceeded gap limit`);
+          continue;
+        }
+        gaps = res.ranges;
+      }
+      runs.set(evt.runId, {
+        run_id: evt.runId,
+        session_id: evt.externalSessionId,
+        company_id: evt.companyId,
+        project_id: evt.projectId,
+        issue_id: evt.issueId,
+        principal_id: evt.actor.principalId,
+        role: evt.actor.assignedRole,
+        run_state: "running",
+        highest_producer_seq: evt.producerSeq,
+        sequence_gaps_json: JSON.stringify(gaps),
+        is_terminal: 0,
+        last_occurred_at: evt.occurredAt,
+      });
+      eventEffects.set(eventCompositeKey(evt.companyId, evt.eventId), {
+        runProjectionApplied: true,
+        domainEffectApplied: true,
+        projectionApplied: true,
+      });
+      continue;
+    }
+
+    if (
+      t === "external.run.heartbeat" ||
+      t === "external.run.status_reported" ||
+      t === "external.artifact.published" ||
+      t === "external.review.requested"
+    ) {
+      const run = runs.get(evt.runId);
+      if (!run) {
+        errors.push(`Event ${evt.eventId} references missing run ${evt.runId}`);
+        continue;
+      }
+      if (run.session_id !== evt.externalSessionId) {
+        errors.push(`Event ${evt.eventId} session ${evt.externalSessionId} mismatches run session ${run.session_id}`);
+        continue;
+      }
+      if (!Number.isInteger(evt.producerSeq) || evt.producerSeq < 1) {
+        errors.push(`Event ${evt.eventId} has invalid producerSeq ${evt.producerSeq}`);
+        continue;
+      }
+      if (run.is_terminal === 1 && evt.producerSeq > run.highest_producer_seq) {
+        errors.push(`Event ${evt.eventId} advances run ${evt.runId} after terminal state`);
+        continue;
+      }
+
+      let runProjectionApplied = false;
+      let domainEffectApplied = false;
+
+      if (evt.producerSeq < run.highest_producer_seq) {
+        const gaps = fillGapSeq(parseGapRanges(run.sequence_gaps_json), evt.producerSeq);
+        run.sequence_gaps_json = JSON.stringify(gaps);
+      } else {
+        if (evt.producerSeq - run.highest_producer_seq > maxProducerSeqJump) {
+          errors.push(`Event ${evt.eventId} sequence jump exceeds maxProducerSeqJump`);
+          continue;
+        }
+        runProjectionApplied = true;
+        const gapRes = addGapRange(
+          parseGapRanges(run.sequence_gaps_json),
+          run.highest_producer_seq + 1,
+          evt.producerSeq - 1
+        );
+        if (!gapRes.ok) {
+          errors.push(`Event ${evt.eventId} exceeded gap range limit`);
+          continue;
+        }
+        run.sequence_gaps_json = JSON.stringify(gapRes.ranges);
+        run.highest_producer_seq = evt.producerSeq;
+        run.last_occurred_at = evt.occurredAt;
+        if (t === "external.run.heartbeat" || t === "external.run.status_reported") {
+          run.run_state = evt.payload.runState;
+          if (TERMINAL_RUN_STATES.has(run.run_state)) {
+            run.is_terminal = 1;
+          }
+          domainEffectApplied = true;
+        }
+      }
+
+      if (t === "external.artifact.published") {
+        const av = evt.artifactVersion;
+        if (!av || artifacts.has(av.artifactVersionId)) {
+          errors.push(`Invalid or duplicate artifactVersion ${av?.artifactVersionId} in event ${evt.eventId}`);
+          continue;
+        }
+        artifacts.set(av.artifactVersionId, {
+          artifact_version_id: av.artifactVersionId,
+          company_id: evt.companyId,
+          project_id: evt.projectId,
+          issue_id: evt.issueId,
+          session_id: evt.externalSessionId,
+          run_id: evt.runId,
+          label: av.label,
+          sha256: av.sha256 ?? null,
+          digest_basis: av.digestBasis,
+          media_type: av.mediaType ?? null,
+          published_by: evt.actor.principalId,
+          published_at: evt.recordedAt,
+          ai_review_state: "not_reviewed",
+          latest_ai_recommendation: null,
+          human_review_state: "not_requested",
+          latest_human_decision: null,
+          approval_state: "pending",
+          latest_approval_decision: null,
+        });
+        domainEffectApplied = true;
+      } else if (t === "external.review.requested") {
+        const art = artifacts.get(evt.payload.artifactVersionId);
+        if (!art) {
+          errors.push(`Event ${evt.eventId} references unknown artifact ${evt.payload.artifactVersionId}`);
+          continue;
+        }
+        if (art.company_id !== evt.companyId || art.issue_id !== evt.issueId) {
+          errors.push(`Event ${evt.eventId} cross-issue artifact reference`);
+          continue;
+        }
+        if (
+          evt.artifactVersion &&
+          (evt.artifactVersion.artifactVersionId !== art.artifact_version_id ||
+            evt.artifactVersion.label !== art.label ||
+            (evt.artifactVersion.sha256 ?? null) !== art.sha256 ||
+            evt.artifactVersion.digestBasis !== art.digest_basis ||
+            (evt.artifactVersion.mediaType ?? null) !== art.media_type)
+        ) {
+          errors.push(`Event ${evt.eventId} embedded artifactVersion diverges from published identity`);
+          continue;
+        }
+        if (art.human_review_state === "not_requested") {
+          art.human_review_state = "requested";
+          domainEffectApplied = true;
+        }
+      }
+
+      const projectionApplied = evt.eventScope === "run" ? runProjectionApplied : domainEffectApplied;
+      eventEffects.set(eventCompositeKey(evt.companyId, evt.eventId), {
+        runProjectionApplied,
+        domainEffectApplied,
+        projectionApplied,
+      });
+      continue;
+    }
+
+    if (t === "ai.review.recorded") {
+      const art = artifacts.get(evt.payload.artifactVersionId);
+      if (!art) {
+        errors.push(`AI review ${evt.eventId} references unknown artifact ${evt.payload.artifactVersionId}`);
+        continue;
+      }
+      if (art.company_id !== evt.companyId || art.issue_id !== evt.issueId) {
+        errors.push(`AI review ${evt.eventId} cross-issue artifact reference`);
+        continue;
+      }
+      if (
+        evt.artifactVersion &&
+        (evt.artifactVersion.artifactVersionId !== art.artifact_version_id ||
+          evt.artifactVersion.label !== art.label ||
+          (evt.artifactVersion.sha256 ?? null) !== art.sha256 ||
+          evt.artifactVersion.digestBasis !== art.digest_basis ||
+          (evt.artifactVersion.mediaType ?? null) !== art.media_type)
+      ) {
+        errors.push(`AI review ${evt.eventId} embedded artifactVersion diverges from published identity`);
+        continue;
+      }
+      art.ai_review_state = "reviewed";
+      art.latest_ai_recommendation = evt.payload.recommendation;
+      eventEffects.set(eventCompositeKey(evt.companyId, evt.eventId), {
+        runProjectionApplied: false,
+        domainEffectApplied: true,
+        projectionApplied: evt.eventScope === "run" ? false : true,
+      });
+      continue;
+    }
+
+    if (t === "human.review.recorded") {
+      const art = artifacts.get(evt.payload.artifactVersionId);
+      if (!art) {
+        errors.push(`Human review ${evt.eventId} references unknown artifact ${evt.payload.artifactVersionId}`);
+        continue;
+      }
+      if (art.company_id !== evt.companyId || art.issue_id !== evt.issueId) {
+        errors.push(`Human review ${evt.eventId} cross-issue artifact reference`);
+        continue;
+      }
+      if (
+        evt.artifactVersion &&
+        (evt.artifactVersion.artifactVersionId !== art.artifact_version_id ||
+          evt.artifactVersion.label !== art.label ||
+          (evt.artifactVersion.sha256 ?? null) !== art.sha256 ||
+          evt.artifactVersion.digestBasis !== art.digest_basis ||
+          (evt.artifactVersion.mediaType ?? null) !== art.media_type)
+      ) {
+        errors.push(`Human review ${evt.eventId} embedded artifactVersion diverges from published identity`);
+        continue;
+      }
+      art.human_review_state = evt.payload.decision;
+      art.latest_human_decision = evt.payload.decision;
+      eventEffects.set(eventCompositeKey(evt.companyId, evt.eventId), {
+        runProjectionApplied: false,
+        domainEffectApplied: true,
+        projectionApplied: evt.eventScope === "run" ? false : true,
+      });
+      continue;
+    }
+
+    if (t === "human.approval.recorded") {
+      const art = artifacts.get(evt.payload.artifactVersionId);
+      if (!art) {
+        errors.push(`Human approval ${evt.eventId} references unknown artifact ${evt.payload.artifactVersionId}`);
+        continue;
+      }
+      if (art.company_id !== evt.companyId || art.issue_id !== evt.issueId) {
+        errors.push(`Human approval ${evt.eventId} cross-issue artifact reference`);
+        continue;
+      }
+      if (
+        evt.artifactVersion &&
+        (evt.artifactVersion.artifactVersionId !== art.artifact_version_id ||
+          evt.artifactVersion.label !== art.label ||
+          (evt.artifactVersion.sha256 ?? null) !== art.sha256 ||
+          evt.artifactVersion.digestBasis !== art.digest_basis ||
+          (evt.artifactVersion.mediaType ?? null) !== art.media_type)
+      ) {
+        errors.push(`Human approval ${evt.eventId} embedded artifactVersion diverges from published identity`);
+        continue;
+      }
+      art.approval_state = evt.payload.decision;
+      art.latest_approval_decision = evt.payload.decision;
+      eventEffects.set(eventCompositeKey(evt.companyId, evt.eventId), {
+        runProjectionApplied: false,
+        domainEffectApplied: true,
+        projectionApplied: evt.eventScope === "run" ? false : true,
+      });
+      continue;
+    }
+
+    eventEffects.set(eventCompositeKey(evt.companyId, evt.eventId), {
+      runProjectionApplied: false,
+      domainEffectApplied: true,
+      projectionApplied: evt.eventScope === "run" ? false : true,
+    });
+  }
+
+  return { runs, artifacts, eventEffects, errors };
+}
+
+export class WorkHubService {
+  constructor({ db, paperclip, staleTtlMs = 60_000, maxProducerSeqJump = DEFAULT_MAX_PRODUCER_SEQ_JUMP }) {
+    this.db = db;
+    this.paperclip = paperclip;
+    this.staleTtlMs = staleTtlMs;
+    this.maxProducerSeqJump = maxProducerSeqJump;
+  }
+
+  getNextServerSeq() {
+    const row = this.db
+      .prepare(
+        "SELECT COALESCE(MAX(CASE WHEN COALESCE(original_server_seq, 0) > server_seq THEN original_server_seq ELSE server_seq END), 0) + 1 AS next_seq FROM trace_events"
+      )
+      .get();
+    return Number(row.next_seq);
+  }
+
+  recordAuditConflict({ companyId, eventId, sessionId, conflictKind, detail, nowIso }) {
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          "INSERT INTO audit_conflicts (company_id, event_id, session_id, conflict_kind, detail, recorded_at) VALUES (?, ?, ?, ?, ?, ?)"
+        )
+        .run(companyId, eventId, sessionId ?? null, conflictKind, detail, nowIso);
+    });
+  }
+
+  async resolveIssueSnapshot(issueId, role, nowIso) {
+    const res = await this.paperclip.getIssue(issueId);
+    if (res.ok && res.json && res.json.id) {
+      const issue = res.json;
+      const taskContext = buildTaskContextSnapshot(issue, role, nowIso);
+      withImmediateTransaction(this.db, () => {
+        this.db
+          .prepare(
+            `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(issue_id) DO UPDATE SET
+               company_id = excluded.company_id,
+               project_id = excluded.project_id,
+               identifier = excluded.identifier,
+               title = excluded.title,
+               status = excluded.status,
+               assignee_user_id = excluded.assignee_user_id,
+               task_context_json = excluded.task_context_json,
+               fetched_at = excluded.fetched_at`
+          )
+          .run(
+            issue.id,
+            issue.companyId,
+            issue.projectId ?? "unassigned",
+            issue.identifier ?? null,
+            issue.title ?? "Untitled",
+            issue.status ?? "todo",
+            issue.assigneeUserId ?? null,
+            JSON.stringify(taskContext),
+            nowIso
+          );
+      });
+      return { ok: true, live: true, issue, taskContext };
+    }
+    if (!res.unreachable) {
+      return { ok: false, status: res.status === 404 ? 404 : 502, error: "paperclip_issue_not_found" };
+    }
+    const cached = this.db.prepare("SELECT * FROM task_snapshots WHERE issue_id = ?").get(issueId);
+    if (cached) {
+      return {
+        ok: true,
+        live: false,
+        issue: {
+          id: cached.issue_id,
+          companyId: cached.company_id,
+          projectId: cached.project_id,
+          identifier: cached.identifier,
+          title: cached.title,
+          status: cached.status,
+          assigneeUserId: cached.assignee_user_id,
+        },
+        taskContext: JSON.parse(cached.task_context_json),
+      };
+    }
+    return { ok: false, status: 503, error: "paperclip_unreachable" };
+  }
+
+  async registerSession({ body, ownerActorId, nowIso }) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, status: 400, error: "invalid_request_body" };
+    }
+    const { issueId, principalId, role, toolId, agentId, externalUrl, workdir } = body;
+    if (typeof issueId !== "string" || !issueId.trim()) {
+      return { ok: false, status: 400, error: "issueId_required" };
+    }
+    if (typeof principalId !== "string" || !principalId.trim()) {
+      return { ok: false, status: 400, error: "principalId_required" };
+    }
+    if (role !== "executor" && role !== "ai_reviewer") {
+      return { ok: false, status: 400, error: "invalid_role" };
+    }
+    if (typeof toolId !== "string" || !toolId.trim() || typeof agentId !== "string" || !agentId.trim()) {
+      return { ok: false, status: 400, error: "toolId_and_agentId_required" };
+    }
+
+    const urlCheck = sanitizeExternalUrl(externalUrl);
+    if (!urlCheck.ok) {
+      return { ok: false, status: 400, error: urlCheck.error };
+    }
+
+    const issueRes = await this.paperclip.getIssue(issueId.trim());
+    if (!issueRes.ok || !issueRes.json?.id) {
+      return {
+        ok: false,
+        status: issueRes.unreachable ? 503 : 404,
+        error: issueRes.unreachable ? "paperclip_unreachable" : "paperclip_issue_not_found",
+      };
+    }
+
+    const issue = issueRes.json;
+    const companyId = issue.companyId;
+    const projectId = issue.projectId ?? "unassigned";
+    const taskContext = buildTaskContextSnapshot(issue, role, nowIso);
+    const sessionId = `sess_${randomUUID()}`;
+    const bindingId = `bind_${randomUUID()}`;
+    const token = generateSessionToken();
+    const tokenHash = hashToken(token);
+    const sessionRef = `workhub://session/${sessionId}`;
+
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(issue_id) DO UPDATE SET
+             company_id = excluded.company_id,
+             project_id = excluded.project_id,
+             identifier = excluded.identifier,
+             title = excluded.title,
+             status = excluded.status,
+             assignee_user_id = excluded.assignee_user_id,
+             task_context_json = excluded.task_context_json,
+             fetched_at = excluded.fetched_at`
+        )
+        .run(
+          issue.id,
+          companyId,
+          projectId,
+          issue.identifier ?? null,
+          issue.title ?? "Untitled",
+          issue.status ?? "todo",
+          issue.assigneeUserId ?? null,
+          JSON.stringify(taskContext),
+          nowIso
+        );
+
+      this.db
+        .prepare(
+          `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, created_by, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(bindingId, companyId, projectId, issue.id, principalId.trim(), role, ownerActorId, nowIso);
+
+      this.db
+        .prepare(
+          `INSERT INTO external_sessions (
+             session_id, company_id, project_id, issue_id, principal_id, role, tool_id, agent_id,
+             session_ref, sanitized_url, workdir, token_hash, auth_state, created_by, created_at, task_context_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`
+        )
+        .run(
+          sessionId,
+          companyId,
+          projectId,
+          issue.id,
+          principalId.trim(),
+          role,
+          toolId.trim(),
+          agentId.trim(),
+          sessionRef,
+          urlCheck.value,
+          typeof workdir === "string" ? workdir.trim().slice(0, 500) : null,
+          tokenHash,
+          ownerActorId,
+          nowIso,
+          JSON.stringify(taskContext)
+        );
+    });
+
+    return {
+      ok: true,
+      status: 201,
+      data: {
+        session: {
+          sessionId,
+          companyId,
+          projectId,
+          issueId: issue.id,
+          issueIdentifier: issue.identifier ?? null,
+          principalId: principalId.trim(),
+          role,
+          toolId: toolId.trim(),
+          agentId: agentId.trim(),
+          sessionRef,
+          sanitizedUrl: urlCheck.value,
+          workdir: typeof workdir === "string" ? workdir.trim().slice(0, 500) : null,
+          authState: "active",
+          createdBy: ownerActorId,
+          createdAt: nowIso,
+          revokedAt: null,
+        },
+        token,
+      },
+    };
+  }
+
+  revokeSession({ sessionId, nowIso }) {
+    const existing = this.db
+      .prepare("SELECT session_id, revoked_at FROM external_sessions WHERE session_id = ?")
+      .get(sessionId);
+    if (!existing) {
+      return { ok: false, status: 404, error: "session_not_found" };
+    }
+    const revokedAt = existing.revoked_at ?? nowIso;
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare(
+          "UPDATE external_sessions SET revoked_at = COALESCE(revoked_at, ?), auth_state = 'revoked', token_hash = NULL WHERE session_id = ?"
+        )
+        .run(revokedAt, sessionId);
+    });
+    return { ok: true, status: 200, data: { sessionId, revokedAt, authState: "revoked" } };
+  }
+
+  reauthorizeSession({ sessionId, ownerActorId, nowIso }) {
+    const existing = this.db.prepare("SELECT * FROM external_sessions WHERE session_id = ?").get(sessionId);
+    if (!existing) {
+      return { ok: false, status: 404, error: "session_not_found" };
+    }
+    if (existing.auth_state === "revoked" || existing.revoked_at) {
+      return { ok: false, status: 409, error: "session_revoked_cannot_reauthorize" };
+    }
+
+    const token = generateSessionToken();
+    const tokenHash = hashToken(token);
+    withImmediateTransaction(this.db, () => {
+      this.db
+        .prepare("UPDATE external_sessions SET token_hash = ?, auth_state = 'active' WHERE session_id = ?")
+        .run(tokenHash, sessionId);
+    });
+
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        session: {
+          sessionId: existing.session_id,
+          companyId: existing.company_id,
+          projectId: existing.project_id,
+          issueId: existing.issue_id,
+          principalId: existing.principal_id,
+          role: existing.role,
+          toolId: existing.tool_id,
+          agentId: existing.agent_id,
+          authState: "active",
+          reauthorizedBy: ownerActorId,
+          reauthorizedAt: nowIso,
+        },
+        token,
+      },
+    };
+  }
+
+  authenticateExternalToken(bearerToken) {
+    if (!bearerToken) return null;
+    const hash = hashToken(bearerToken);
+    return this.db.prepare("SELECT * FROM external_sessions WHERE token_hash = ?").get(hash) ?? null;
+  }
+
+  ingestExternalEvent({ sessionIdParam, bearerToken, body, nowIso }) {
+    const session = this.authenticateExternalToken(bearerToken);
+    if (!session) {
+      // Check if the target session exists and is awaiting re-authorization or revoked
+      const target = this.db
+        .prepare("SELECT auth_state, revoked_at FROM external_sessions WHERE session_id = ?")
+        .get(sessionIdParam);
+      if (target && target.auth_state === "needs_reauthorization") {
+        return { ok: false, status: 401, error: "session_needs_reauthorization" };
+      }
+      if (target && (target.auth_state === "revoked" || target.revoked_at)) {
+        return { ok: false, status: 401, error: "session_revoked" };
+      }
+      return { ok: false, status: 401, error: "invalid_session_token" };
+    }
+    if (session.auth_state === "revoked" || session.revoked_at) {
+      return { ok: false, status: 401, error: "session_revoked" };
+    }
+    if (session.auth_state === "needs_reauthorization") {
+      return { ok: false, status: 401, error: "session_needs_reauthorization" };
+    }
+    if (session.session_id !== sessionIdParam) {
+      return { ok: false, status: 403, error: "session_scope_mismatch" };
+    }
+
+    const validation = validateExternalIngest(body);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: "schema_validation_failed",
+        details: validation.errors.map((e) => `${e.instancePath || "/"} ${e.message}`),
+      };
+    }
+
+    if (session.role === "executor" && body.eventType === "ai.review.recorded") {
+      return { ok: false, status: 403, error: "executor_cannot_submit_ai_review" };
+    }
+    if (session.role === "ai_reviewer" && body.eventType === "external.review.requested") {
+      return { ok: false, status: 403, error: "ai_reviewer_cannot_request_human_review" };
+    }
+
+    const idempotencyHash = computeExternalIdempotencyHash({
+      principalId: session.principal_id,
+      sessionId: session.session_id,
+      runId: body.runId,
+      eventType: body.eventType,
+      producerSeq: body.producerSeq ?? null,
+      occurredAt: body.occurredAt,
+      artifactMeta: body.artifactMetadata,
+      payload: body.payload,
+    });
+
+    const taskContext = JSON.parse(session.task_context_json);
+    let pendingAuditConflict = null;
+
+    const txResult = withImmediateTransaction(this.db, () => {
+      // ================================================================
+      // PHASE A: ALL READ-ONLY VALIDATIONS FIRST (ZERO DB WRITES YET)
+      // ================================================================
+      const existingEvent = this.db
+        .prepare("SELECT * FROM trace_events WHERE company_id = ? AND event_id = ?")
+        .get(session.company_id, body.eventId);
+
+      if (existingEvent) {
+        const storedCanon = JSON.parse(existingEvent.canonical_json);
+        const requestedArtId = body.artifactMetadata?.artifactVersionId ?? body.payload?.artifactVersionId;
+        const explicitArtMismatch =
+          body.eventType === "external.artifact.published" &&
+          requestedArtId &&
+          storedCanon.artifactVersion?.artifactVersionId !== requestedArtId;
+
+        if (existingEvent.idempotency_hash === idempotencyHash && !explicitArtMismatch) {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              idempotent: true,
+              runProjectionApplied: Boolean(existingEvent.run_projection_applied),
+              domainEffectApplied: Boolean(existingEvent.domain_effect_applied),
+              projectionApplied: Boolean(existingEvent.projection_applied),
+              event: storedCanon,
+            },
+          };
+        }
+        pendingAuditConflict = {
+          companyId: session.company_id,
+          eventId: body.eventId,
+          sessionId: session.session_id,
+          conflictKind: "event_id_conflict",
+          detail: "Different canonical payload for same eventId",
+        };
+        return { ok: false, status: 409, error: "event_id_conflict" };
+      }
+
+      if (body.producerSeq !== undefined) {
+        const seqConflict = this.db
+          .prepare(
+            "SELECT event_id FROM trace_events WHERE external_session_id = ? AND run_id = ? AND producer_seq = ?"
+          )
+          .get(session.session_id, body.runId, body.producerSeq);
+        if (seqConflict) {
+          pendingAuditConflict = {
+            companyId: session.company_id,
+            eventId: body.eventId,
+            sessionId: session.session_id,
+            conflictKind: "sequence_conflict",
+            detail: `Duplicate producerSeq ${body.producerSeq} for run ${body.runId}`,
+          };
+          return { ok: false, status: 409, error: "sequence_conflict" };
+        }
+      }
+
+      const existingRun = this.db.prepare("SELECT * FROM external_runs WHERE run_id = ?").get(body.runId);
+      let runAction = null;
+      let runProjectionApplied = 0;
+      let domainEffectApplied = 0;
+
+      if (body.eventType === "external.run.started") {
+        if (existingRun) {
+          return { ok: false, status: 409, error: "run_already_exists" };
+        }
+        if (body.producerSeq > this.maxProducerSeqJump) {
+          return { ok: false, status: 400, error: "sequence_jump_too_large" };
+        }
+        let nextGaps = [];
+        if (body.producerSeq > 1) {
+          const gapRes = addGapRange([], 1, body.producerSeq - 1);
+          if (!gapRes.ok) return gapRes;
+          nextGaps = gapRes.ranges;
+        }
+        runProjectionApplied = 1;
+        domainEffectApplied = 1;
+        runAction = { kind: "insert", nextGaps };
+      } else if (body.eventType !== "ai.review.recorded") {
+        if (!existingRun) {
+          return { ok: false, status: 404, error: "run_not_found" };
+        }
+        if (existingRun.session_id !== session.session_id) {
+          return { ok: false, status: 403, error: "run_session_mismatch" };
+        }
+        if (existingRun.is_terminal === 1 && body.producerSeq > existingRun.highest_producer_seq) {
+          return { ok: false, status: 409, error: "run_already_terminal" };
+        }
+
+        const currentGaps = parseGapRanges(existingRun.sequence_gaps_json);
+        if (body.producerSeq < existingRun.highest_producer_seq) {
+          const nextGaps = fillGapSeq(currentGaps, body.producerSeq);
+          runProjectionApplied = 0;
+          runAction = { kind: "fill_gap", nextGaps };
+        } else {
+          const jump = body.producerSeq - existingRun.highest_producer_seq;
+          if (jump > this.maxProducerSeqJump) {
+            return { ok: false, status: 400, error: "sequence_jump_too_large" };
+          }
+          const gapRes = addGapRange(
+            currentGaps,
+            existingRun.highest_producer_seq + 1,
+            body.producerSeq - 1
+          );
+          if (!gapRes.ok) {
+            return gapRes;
+          }
+          let nextRunState = existingRun.run_state;
+          let nextTerminal = existingRun.is_terminal;
+          if (body.eventType === "external.run.heartbeat" || body.eventType === "external.run.status_reported") {
+            nextRunState = body.payload.runState;
+            if (TERMINAL_RUN_STATES.has(nextRunState)) {
+              nextTerminal = 1;
+            }
+            domainEffectApplied = 1;
+          }
+          runProjectionApplied = 1;
+          runAction = {
+            kind: "advance",
+            nextGaps: gapRes.ranges,
+            nextRunState,
+            nextTerminal,
+          };
+        }
+      } else if (existingRun && existingRun.session_id !== session.session_id) {
+        return { ok: false, status: 403, error: "run_session_mismatch" };
+      }
+
+      // Artifact & Review pre-write checks (M3-1: validated BEFORE any write!)
+      let artifactEnvelope = undefined;
+      let normalizedPayload = structuredClone(body.payload);
+      let artifactAction = null;
+
+      if (body.eventType === "external.artifact.published") {
+        if (!existingRun) {
+          return { ok: false, status: 404, error: "run_not_found" };
+        }
+        const artId = body.artifactMetadata.artifactVersionId ?? `art_${randomUUID()}`;
+        if (body.payload.artifactVersionId && body.payload.artifactVersionId !== artId) {
+          return { ok: false, status: 400, error: "artifact_version_id_mismatch" };
+        }
+        const existingArt = this.db
+          .prepare("SELECT artifact_version_id FROM artifact_versions WHERE artifact_version_id = ?")
+          .get(artId);
+        if (existingArt) {
+          return { ok: false, status: 409, error: "artifact_version_already_exists" };
+        }
+        const digestBasis = body.artifactMetadata.sha256 ? "agent_reported" : "not_provided";
+        normalizedPayload = { artifactVersionId: artId };
+        artifactEnvelope = {
+          artifactVersionId: artId,
+          label: body.artifactMetadata.label,
+          ...(body.artifactMetadata.sha256 ? { sha256: body.artifactMetadata.sha256 } : {}),
+          digestBasis,
+          ...(body.artifactMetadata.mediaType ? { mediaType: body.artifactMetadata.mediaType } : {}),
+        };
+        domainEffectApplied = 1;
+        artifactAction = { kind: "insert", artId, digestBasis };
+      } else if (body.eventType === "external.review.requested" || body.eventType === "ai.review.recorded") {
+        const targetId = body.payload.artifactVersionId;
+        const art = this.db.prepare("SELECT * FROM artifact_versions WHERE artifact_version_id = ?").get(targetId);
+        if (!art) {
+          return { ok: false, status: 404, error: "artifact_version_not_found" };
+        }
+        if (art.company_id !== session.company_id || art.issue_id !== session.issue_id) {
+          return { ok: false, status: 403, error: "artifact_cross_issue_forbidden" };
+        }
+        if (body.eventType === "external.review.requested") {
+          domainEffectApplied = art.human_review_state === "not_requested" ? 1 : 0;
+          artifactAction = { kind: "request_review", targetId };
+        } else {
+          runProjectionApplied = 0;
+          domainEffectApplied = 1;
+          artifactAction = { kind: "ai_review", targetId, recommendation: body.payload.recommendation };
+        }
+        artifactEnvelope = {
+          artifactVersionId: art.artifact_version_id,
+          label: art.label,
+          ...(art.sha256 ? { sha256: art.sha256 } : {}),
+          digestBasis: art.digest_basis,
+          ...(art.media_type ? { mediaType: art.media_type } : {}),
+        };
+      }
+
+      const serverSeq = this.getNextServerSeq();
+      const eventScope = body.eventType === "ai.review.recorded" ? "review" : "run";
+      const principalType = session.role === "ai_reviewer" ? "ai_reviewer" : "external_agent";
+      const projectionApplied = eventScope === "run" ? runProjectionApplied : domainEffectApplied;
+
+      const canonicalEvent = {
+        schemaVersion: "0.2.1",
+        eventId: body.eventId,
+        serverSeq,
+        ...(body.producerSeq !== undefined ? { producerSeq: body.producerSeq } : {}),
+        eventScope,
+        eventType: body.eventType,
+        occurredAt: body.occurredAt,
+        recordedAt: nowIso,
+        companyId: session.company_id,
+        projectId: session.project_id,
+        issueId: session.issue_id,
+        externalSessionId: session.session_id,
+        runId: body.runId,
+        executionMode: "external",
+        taskContext,
+        source: {
+          toolId: session.tool_id,
+          agentId: session.agent_id,
+          sessionRef: session.session_ref,
+          sourceKind: "external",
+          toolVersion: "0.1-mock",
+          toolVersionBasis: "agent_reported",
+          modelId: "unknown",
+          modelVersion: "unknown",
+          modelVersionBasis: "unknown",
+        },
+        actor: {
+          principalId: session.principal_id,
+          principalType,
+          assignedRole: session.role,
+        },
+        ...(artifactEnvelope ? { artifactVersion: artifactEnvelope } : {}),
+        payload: normalizedPayload,
+      };
+
+      const canonicalCheck = validateCanonicalTrace(canonicalEvent);
+      if (!canonicalCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: "canonical_trace_validation_failed",
+          details: canonicalCheck.errors.map((e) => `${e.instancePath || "/"} ${e.message}`),
+        };
+      }
+
+      // ================================================================
+      // PHASE B: ATOMIC WRITES (ONLY REACHED AFTER ALL CHECKS PASSED)
+      // ================================================================
+      if (runAction?.kind === "insert") {
+        this.db
+          .prepare(
+            `INSERT INTO external_runs (
+               run_id, session_id, company_id, project_id, issue_id, principal_id, role,
+               run_state, highest_producer_seq, sequence_gaps_json, is_terminal,
+               last_reported_at, last_occurred_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, 0, ?, ?, ?, ?)`
+          )
+          .run(
+            body.runId,
+            session.session_id,
+            session.company_id,
+            session.project_id,
+            session.issue_id,
+            session.principal_id,
+            session.role,
+            body.producerSeq,
+            JSON.stringify(runAction.nextGaps),
+            nowIso,
+            body.occurredAt,
+            nowIso,
+            nowIso
+          );
+      } else if (runAction?.kind === "fill_gap") {
+        this.db
+          .prepare("UPDATE external_runs SET sequence_gaps_json = ?, updated_at = ? WHERE run_id = ?")
+          .run(JSON.stringify(runAction.nextGaps), nowIso, body.runId);
+      } else if (runAction?.kind === "advance") {
+        this.db
+          .prepare(
+            `UPDATE external_runs
+             SET run_state = ?, highest_producer_seq = ?, sequence_gaps_json = ?, is_terminal = ?,
+                 last_reported_at = ?, last_occurred_at = ?, updated_at = ?
+             WHERE run_id = ?`
+          )
+          .run(
+            runAction.nextRunState,
+            body.producerSeq,
+            JSON.stringify(runAction.nextGaps),
+            runAction.nextTerminal,
+            nowIso,
+            body.occurredAt,
+            nowIso,
+            body.runId
+          );
+      }
+
+      if (artifactAction?.kind === "insert") {
+        this.db
+          .prepare(
+            `INSERT INTO artifact_versions (
+               artifact_version_id, company_id, project_id, issue_id, session_id, run_id,
+               label, sha256, digest_basis, media_type, published_by, published_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            artifactAction.artId,
+            session.company_id,
+            session.project_id,
+            session.issue_id,
+            session.session_id,
+            body.runId,
+            body.artifactMetadata.label,
+            body.artifactMetadata.sha256 ?? null,
+            artifactAction.digestBasis,
+            body.artifactMetadata.mediaType ?? null,
+            session.principal_id,
+            nowIso
+          );
+      } else if (artifactAction?.kind === "request_review") {
+        this.db
+          .prepare(
+            `UPDATE artifact_versions
+             SET human_review_state = CASE WHEN human_review_state = 'not_requested' THEN 'requested' ELSE human_review_state END
+             WHERE artifact_version_id = ?`
+          )
+          .run(artifactAction.targetId);
+      } else if (artifactAction?.kind === "ai_review") {
+        this.db
+          .prepare("UPDATE artifact_versions SET ai_review_state = 'reviewed', latest_ai_recommendation = ? WHERE artifact_version_id = ?")
+          .run(artifactAction.recommendation, artifactAction.targetId);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO trace_events (
+             server_seq, original_server_seq, company_id, issue_id, event_id, idempotency_hash,
+             event_scope, event_type, external_session_id, run_id, producer_seq, occurred_at,
+             recorded_at, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          serverSeq,
+          serverSeq,
+          session.company_id,
+          session.issue_id,
+          body.eventId,
+          idempotencyHash,
+          eventScope,
+          body.eventType,
+          session.session_id,
+          body.runId,
+          body.producerSeq ?? null,
+          body.occurredAt,
+          nowIso,
+          projectionApplied,
+          runProjectionApplied,
+          domainEffectApplied,
+          JSON.stringify(canonicalEvent)
+        );
+
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          idempotent: false,
+          runProjectionApplied: Boolean(runProjectionApplied),
+          domainEffectApplied: Boolean(domainEffectApplied),
+          projectionApplied: Boolean(projectionApplied),
+          event: canonicalEvent,
+        },
+      };
+    });
+
+    if (pendingAuditConflict) {
+      this.recordAuditConflict({ ...pendingAuditConflict, nowIso });
+    }
+    return txResult;
+  }
+
+  async recordHumanTaskEvent({ issueId, ownerActorId, body, nowIso }) {
+    const validation = validateHumanIngest(body);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        status: 400,
+        error: "schema_validation_failed",
+        details: validation.errors.map((e) => `${e.instancePath || "/"} ${e.message}`),
+      };
+    }
+
+    const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+    if (!snap.ok) {
+      return { ok: false, status: snap.status, error: snap.error };
+    }
+
+    const companyId = snap.issue.companyId;
+    const projectId = snap.issue.projectId ?? "unassigned";
+    const idempotencyHash = computeHumanTaskIdempotencyHash({
+      principalId: ownerActorId,
+      issueId,
+      eventType: body.eventType,
+      occurredAt: body.occurredAt,
+      externalSessionId: body.externalSessionId ?? null,
+      payload: body.payload,
+    });
+
+    let pendingConflict = null;
+    const txResult = withImmediateTransaction(this.db, () => {
+      const existing = this.db
+        .prepare("SELECT * FROM trace_events WHERE company_id = ? AND event_id = ?")
+        .get(companyId, body.eventId);
+      if (existing) {
+        if (existing.idempotency_hash === idempotencyHash) {
+          return {
+            ok: true,
+            status: 200,
+            data: { idempotent: true, event: JSON.parse(existing.canonical_json) },
+          };
+        }
+        pendingConflict = {
+          companyId,
+          eventId: body.eventId,
+          sessionId: null,
+          conflictKind: "event_id_conflict",
+          detail: "Different human task event payload for same eventId",
+        };
+        return { ok: false, status: 409, error: "event_id_conflict" };
+      }
+
+      const serverSeq = this.getNextServerSeq();
+      const eventScope = body.eventType === "human.feedback.recorded" ? "feedback" : "task";
+
+      const canonicalEvent = {
+        schemaVersion: "0.2.1",
+        eventId: body.eventId,
+        serverSeq,
+        eventScope,
+        eventType: body.eventType,
+        occurredAt: body.occurredAt,
+        recordedAt: nowIso,
+        companyId,
+        projectId,
+        issueId,
+        ...(body.externalSessionId ? { externalSessionId: body.externalSessionId } : {}),
+        executionMode: "human_manual",
+        taskContext: snap.taskContext,
+        source: {
+          toolId: "paperclip-board",
+          agentId: ownerActorId,
+          sessionRef: `owner://${ownerActorId}`,
+          sourceKind: "human_board",
+          toolVersion: "0.3.1",
+          toolVersionBasis: "server_observed",
+          modelId: "none",
+          modelVersion: "none",
+          modelVersionBasis: "unknown",
+        },
+        actor: {
+          principalId: ownerActorId,
+          principalType: "human",
+          assignedRole: "human_owner",
+        },
+        payload: body.payload,
+      };
+
+      const check = validateCanonicalTrace(canonicalEvent);
+      if (!check.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: "canonical_trace_validation_failed",
+          details: check.errors.map((e) => `${e.instancePath || "/"} ${e.message}`),
+        };
+      }
+
+      if (body.eventType === "human.task.participant_linked") {
+        this.db
+          .prepare(
+            `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, created_by, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            `bind_${randomUUID()}`,
+            companyId,
+            projectId,
+            issueId,
+            body.payload.participantId,
+            body.payload.role,
+            ownerActorId,
+            nowIso
+          );
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO trace_events (
+             server_seq, original_server_seq, company_id, issue_id, event_id, idempotency_hash,
+             event_scope, event_type, external_session_id, run_id, producer_seq, occurred_at,
+             recorded_at, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, 1, 0, 1, ?)`
+        )
+        .run(
+          serverSeq,
+          serverSeq,
+          companyId,
+          issueId,
+          body.eventId,
+          idempotencyHash,
+          eventScope,
+          body.eventType,
+          body.externalSessionId ?? null,
+          body.occurredAt,
+          nowIso,
+          JSON.stringify(canonicalEvent)
+        );
+
+      return { ok: true, status: 201, data: { idempotent: false, event: canonicalEvent } };
+    });
+
+    if (pendingConflict) {
+      this.recordAuditConflict({ ...pendingConflict, nowIso });
+    }
+    return txResult;
+  }
+
+  recordHumanDecision({ kind, versionId, ownerActorId, body, nowIso }) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, status: 400, error: "invalid_request_body" };
+    }
+    const { eventId, occurredAt, decision, comment, explicitConfirmation } = body;
+    if (typeof eventId !== "string" || !eventId.trim()) {
+      return { ok: false, status: 400, error: "eventId_required" };
+    }
+    if (typeof occurredAt !== "string" || !occurredAt.trim()) {
+      return { ok: false, status: 400, error: "occurredAt_required" };
+    }
+    if (kind === "review" && decision !== "accepted" && decision !== "changes_requested") {
+      return { ok: false, status: 400, error: "invalid_review_decision" };
+    }
+    if (kind === "approval") {
+      if (explicitConfirmation !== true) {
+        return { ok: false, status: 400, error: "explicit_confirmation_required" };
+      }
+      if (decision !== "approved" && decision !== "rejected") {
+        return { ok: false, status: 400, error: "invalid_approval_decision" };
+      }
+    }
+
+    let pendingConflict = null;
+    const txResult = withImmediateTransaction(this.db, () => {
+      const art = this.db.prepare("SELECT * FROM artifact_versions WHERE artifact_version_id = ?").get(versionId);
+      if (!art) {
+        return { ok: false, status: 404, error: "artifact_version_not_found" };
+      }
+
+      const eventScope = kind === "review" ? "review" : "approval";
+      const eventType = kind === "review" ? "human.review.recorded" : "human.approval.recorded";
+      const idempotencyHash = computeHumanDecisionIdempotencyHash({
+        principalId: ownerActorId,
+        issueId: art.issue_id,
+        eventType,
+        occurredAt,
+        artifactVersionId: versionId,
+        decision,
+        comment: comment ?? null,
+      });
+
+      const existing = this.db
+        .prepare("SELECT * FROM trace_events WHERE company_id = ? AND event_id = ?")
+        .get(art.company_id, eventId);
+      if (existing) {
+        if (existing.idempotency_hash === idempotencyHash) {
+          return { ok: true, status: 200, data: { idempotent: true, event: JSON.parse(existing.canonical_json) } };
+        }
+        pendingConflict = {
+          companyId: art.company_id,
+          eventId,
+          sessionId: null,
+          conflictKind: "event_id_conflict",
+          detail: "Different human decision payload for same eventId",
+        };
+        return { ok: false, status: 409, error: "event_id_conflict" };
+      }
+
+      const snap = this.db.prepare("SELECT task_context_json FROM task_snapshots WHERE issue_id = ?").get(art.issue_id);
+      const taskContext = snap
+        ? JSON.parse(snap.task_context_json)
+        : { goal: art.label, acceptanceCriteria: [art.label], role: "human_owner", snapshotAt: nowIso };
+      taskContext.role = "human_owner";
+
+      const serverSeq = this.getNextServerSeq();
+      const canonicalEvent = {
+        schemaVersion: "0.2.1",
+        eventId,
+        serverSeq,
+        eventScope,
+        eventType,
+        occurredAt,
+        recordedAt: nowIso,
+        companyId: art.company_id,
+        projectId: art.project_id,
+        issueId: art.issue_id,
+        executionMode: "human_manual",
+        taskContext,
+        source: {
+          toolId: "paperclip-board",
+          agentId: ownerActorId,
+          sessionRef: `owner://${ownerActorId}`,
+          sourceKind: "human_board",
+          toolVersion: "0.3.1",
+          toolVersionBasis: "server_observed",
+          modelId: "none",
+          modelVersion: "none",
+          modelVersionBasis: "unknown",
+        },
+        actor: {
+          principalId: ownerActorId,
+          principalType: "human",
+          assignedRole: "human_owner",
+        },
+        artifactVersion: {
+          artifactVersionId: art.artifact_version_id,
+          label: art.label,
+          ...(art.sha256 ? { sha256: art.sha256 } : {}),
+          digestBasis: art.digest_basis,
+          ...(art.media_type ? { mediaType: art.media_type } : {}),
+        },
+        payload: {
+          artifactVersionId: art.artifact_version_id,
+          decision,
+          ...(typeof comment === "string" && comment.length > 0 ? { comment } : {}),
+        },
+      };
+
+      const check = validateCanonicalTrace(canonicalEvent);
+      if (!check.ok) {
+        return {
+          ok: false,
+          status: 400,
+          error: "schema_validation_failed",
+          details: check.errors.map((e) => `${e.instancePath || "/"} ${e.message}`),
+        };
+      }
+
+      if (kind === "review") {
+        this.db
+          .prepare("UPDATE artifact_versions SET human_review_state = ?, latest_human_decision = ? WHERE artifact_version_id = ?")
+          .run(decision, decision, versionId);
+      } else {
+        this.db
+          .prepare("UPDATE artifact_versions SET approval_state = ?, latest_approval_decision = ? WHERE artifact_version_id = ?")
+          .run(decision, decision, versionId);
+      }
+
+      this.db
+        .prepare(
+          `INSERT INTO trace_events (
+             server_seq, original_server_seq, company_id, issue_id, event_id, idempotency_hash,
+             event_scope, event_type, external_session_id, run_id, producer_seq, occurred_at,
+             recorded_at, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 1, 0, 1, ?)`
+        )
+        .run(
+          serverSeq,
+          serverSeq,
+          art.company_id,
+          art.issue_id,
+          eventId,
+          idempotencyHash,
+          eventScope,
+          eventType,
+          occurredAt,
+          nowIso,
+          JSON.stringify(canonicalEvent)
+        );
+
+      return { ok: true, status: 201, data: { idempotent: false, event: canonicalEvent } };
+    });
+
+    if (pendingConflict) {
+      this.recordAuditConflict({ ...pendingConflict, nowIso });
+    }
+    return txResult;
+  }
+
+  async getIssueExternalRuns({ issueId, nowMs, nowIso }) {
+    const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+    const sessions = this.db
+      .prepare("SELECT * FROM external_sessions WHERE issue_id = ? ORDER BY created_at ASC")
+      .all(issueId)
+      .map((s) => ({
+        sessionId: s.session_id,
+        companyId: s.company_id,
+        projectId: s.project_id,
+        issueId: s.issue_id,
+        principalId: s.principal_id,
+        role: s.role,
+        toolId: s.tool_id,
+        agentId: s.agent_id,
+        sessionRef: s.session_ref,
+        sanitizedUrl: s.sanitized_url,
+        workdir: s.workdir,
+        authState: s.auth_state,
+        createdBy: s.created_by,
+        createdAt: s.created_at,
+        revokedAt: s.revoked_at,
+      }));
+
+    const runs = this.db
+      .prepare("SELECT * FROM external_runs WHERE issue_id = ? ORDER BY created_at ASC")
+      .all(issueId)
+      .map((r) => ({
+        runId: r.run_id,
+        sessionId: r.session_id,
+        principalId: r.principal_id,
+        role: r.role,
+        storedRunState: r.run_state,
+        effectiveRunState: computeEffectiveRunState(r, nowMs, this.staleTtlMs),
+        isTerminal: Boolean(r.is_terminal),
+        highestProducerSeq: r.highest_producer_seq,
+        sequenceGaps: parseGapRanges(r.sequence_gaps_json),
+        lastReportedAt: r.last_reported_at,
+        lastOccurredAt: r.last_occurred_at,
+      }));
+
+    const artifactVersions = this.db
+      .prepare("SELECT * FROM artifact_versions WHERE issue_id = ? ORDER BY published_at ASC")
+      .all(issueId)
+      .map((a) => ({
+        artifactVersionId: a.artifact_version_id,
+        runId: a.run_id,
+        sessionId: a.session_id,
+        label: a.label,
+        sha256: a.sha256,
+        digestBasis: a.digest_basis,
+        mediaType: a.media_type,
+        publishedBy: a.published_by,
+        publishedAt: a.published_at,
+        aiReviewState: a.ai_review_state,
+        latestAiRecommendation: a.latest_ai_recommendation,
+        humanReviewState: a.human_review_state,
+        latestHumanDecision: a.latest_human_decision,
+        approvalState: a.approval_state,
+        latestApprovalDecision: a.latest_approval_decision,
+      }));
+
+    const events = this.db
+      .prepare(
+        `SELECT server_seq, original_server_seq, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+         FROM trace_events WHERE issue_id = ? ORDER BY server_seq ASC`
+      )
+      .all(issueId)
+      .map((row) => {
+        const parsed = JSON.parse(row.canonical_json);
+        return {
+          ...parsed,
+          localServerSeq: row.server_seq,
+          originalServerSeq: row.original_server_seq ?? parsed.serverSeq,
+          projectionApplied: Boolean(row.projection_applied),
+          runProjectionApplied: Boolean(row.run_projection_applied),
+          domainEffectApplied: Boolean(row.domain_effect_applied),
+        };
+      });
+
+    const conflicts = this.db
+      .prepare(
+        `SELECT c.* FROM audit_conflicts c
+         LEFT JOIN external_sessions s ON s.session_id = c.session_id
+         WHERE s.issue_id = ? OR c.session_id IS NULL
+         ORDER BY c.id ASC`
+      )
+      .all(issueId);
+
+    const roleBindings = this.db
+      .prepare("SELECT * FROM task_role_bindings WHERE issue_id = ? ORDER BY created_at ASC")
+      .all(issueId);
+
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        issueId,
+        paperclipStatus: snap.ok ? (snap.live ? "reachable" : "unreachable_cached") : "unreachable",
+        paperclipIssue: snap.ok
+          ? {
+              id: snap.issue.id,
+              companyId: snap.issue.companyId,
+              projectId: snap.issue.projectId ?? null,
+              identifier: snap.issue.identifier ?? null,
+              title: snap.issue.title,
+              taskState: snap.issue.status,
+              assigneeUserId: snap.issue.assigneeUserId ?? null,
+            }
+          : null,
+        staleTtlSeconds: Math.round(this.staleTtlMs / 1000),
+        roleBindings,
+        sessions,
+        runs,
+        artifactVersions,
+        events,
+        conflicts,
+      },
+    };
+  }
+
+  async getAuthenticatedStatus({ nowMs }) {
+    const health = await this.paperclip.getHealth();
+    const sessions = this.db.prepare("SELECT count(*) AS cnt FROM external_sessions WHERE auth_state = 'active'").get().cnt;
+    const runs = this.db
+      .prepare(
+        `SELECT r.*, s.tool_id, s.agent_id
+         FROM external_runs r
+         JOIN external_sessions s ON s.session_id = r.session_id
+         ORDER BY r.updated_at DESC`
+      )
+      .all()
+      .map((r) => ({
+        runId: r.run_id,
+        sessionId: r.session_id,
+        issueId: r.issue_id,
+        toolId: r.tool_id,
+        agentId: r.agent_id,
+        role: r.role,
+        effectiveRunState: computeEffectiveRunState(r, nowMs, this.staleTtlMs),
+        lastReportedAt: r.last_reported_at,
+      }));
+    const pendingApprovals = this.db
+      .prepare("SELECT count(*) AS cnt FROM artifact_versions WHERE approval_state = 'pending'")
+      .get().cnt;
+    return {
+      managedMode: "disabled",
+      paperclipReachable: Boolean(health.ok),
+      paperclipDeploymentMode: health.json?.deploymentMode ?? null,
+      activeSessions: sessions,
+      pendingApprovals,
+      runs,
+    };
+  }
+
+  getInbox() {
+    const items = this.db
+      .prepare(
+        `SELECT a.*, s.tool_id, s.agent_id, t.identifier, t.title AS issue_title, t.status AS task_state
+         FROM artifact_versions a
+         JOIN external_sessions s ON s.session_id = a.session_id
+         LEFT JOIN task_snapshots t ON t.issue_id = a.issue_id
+         WHERE a.human_review_state = 'requested' OR a.approval_state = 'pending'
+         ORDER BY a.published_at DESC`
+      )
+      .all();
+    return { items };
+  }
+
+  exportTraceBundle({ companyId, nowIso }) {
+    const whereClause = companyId ? "WHERE company_id = ?" : "";
+    const params = companyId ? [companyId] : [];
+
+    const eventsRows = this.db
+      .prepare(
+        `SELECT server_seq, original_server_seq, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+         FROM trace_events ${whereClause} ORDER BY server_seq ASC`
+      )
+      .all(...params);
+
+    const validatedLines = [];
+    const eventMeta = [];
+    for (const row of eventsRows) {
+      const evt = JSON.parse(row.canonical_json);
+      const check = validateCanonicalTrace(evt);
+      if (!check.ok) {
+        throw new Error(`Export validation failed for event ${evt.eventId}: ${JSON.stringify(check.errors)}`);
+      }
+      validatedLines.push(JSON.stringify(evt));
+      eventMeta.push({
+        companyId: evt.companyId,
+        eventId: evt.eventId,
+        originalServerSeq: row.original_server_seq ?? evt.serverSeq,
+        projectionApplied: Boolean(row.projection_applied),
+        runProjectionApplied: Boolean(row.run_projection_applied),
+        domainEffectApplied: Boolean(row.domain_effect_applied),
+      });
+    }
+
+    const traceJsonl = validatedLines.length > 0 ? `${validatedLines.join("\n")}\n` : "";
+
+    const sessions = this.db
+      .prepare(
+        `SELECT session_id, company_id, project_id, issue_id, principal_id, role, tool_id, agent_id,
+                session_ref, sanitized_url, workdir, auth_state, created_by, created_at, revoked_at, task_context_json
+         FROM external_sessions ${whereClause} ORDER BY created_at ASC`
+      )
+      .all(...params)
+      .map((s) => ({
+        sessionId: s.session_id,
+        companyId: s.company_id,
+        projectId: s.project_id,
+        issueId: s.issue_id,
+        principalId: s.principal_id,
+        role: s.role,
+        toolId: s.tool_id,
+        agentId: s.agent_id,
+        sessionRef: s.session_ref,
+        sanitizedUrl: s.sanitized_url,
+        workdir: s.workdir,
+        authState: s.auth_state,
+        createdBy: s.created_by,
+        createdAt: s.created_at,
+        revokedAt: s.revoked_at,
+        taskContext: JSON.parse(s.task_context_json),
+      }));
+
+    const runs = this.db.prepare(`SELECT * FROM external_runs ${whereClause} ORDER BY created_at ASC`).all(...params);
+    const artifactVersions = this.db
+      .prepare(`SELECT * FROM artifact_versions ${whereClause} ORDER BY published_at ASC`)
+      .all(...params);
+    const taskMappings = this.db
+      .prepare(`SELECT * FROM task_snapshots ${whereClause} ORDER BY fetched_at ASC`)
+      .all(...params);
+    const roleBindings = this.db
+      .prepare(`SELECT * FROM task_role_bindings ${whereClause} ORDER BY created_at ASC`)
+      .all(...params);
+
+    const manifest = {
+      schemaVersion: "0.2.1",
+      bundleVersion: "v0.1",
+      exportScope: companyId ? "company_filtered_readonly" : "full_backup",
+      restorable: !companyId,
+      scopeNote: companyId
+        ? "Company-filtered export is for inspection/analysis only and is not restorable in V0.1."
+        : "Full unfiltered backup eligible for empty-target restore or exact idempotent retry.",
+      integrityNote:
+        "SHA-256 hashes verify structural integrity only and are not cryptographic origin signatures; restore requires authenticated Owner authorization.",
+      eventCount: validatedLines.length,
+      traceJsonlSha256: sha256Hex(traceJsonl),
+      eventMetaSha256: sha256Hex(canonicalStringify(eventMeta)),
+      taskMappingsCount: taskMappings.length,
+      taskMappingsSha256: sha256Hex(canonicalStringify(taskMappings)),
+      roleBindingsCount: roleBindings.length,
+      roleBindingsSha256: sha256Hex(canonicalStringify(roleBindings)),
+      sessionsCount: sessions.length,
+      sessionsSha256: sha256Hex(canonicalStringify(sessions)),
+      runsCount: runs.length,
+      runsSha256: sha256Hex(canonicalStringify(runs)),
+      artifactVersionsCount: artifactVersions.length,
+      artifactVersionsSha256: sha256Hex(canonicalStringify(artifactVersions)),
+    };
+
+    return {
+      format: "aiworkhub.trace-bundle.v0.2.1-v0.1",
+      exportedAt: nowIso,
+      companyId: companyId ?? null,
+      manifest,
+      taskMappings,
+      roleBindings,
+      sessions,
+      runs,
+      artifactVersions,
+      eventMeta,
+      traceJsonl,
+    };
+  }
+
+  compareTargetDbToBundle(bundle, parsedEvents, metaByKey) {
+    const diffs = [];
+
+    const dbTasks = this.db.prepare("SELECT * FROM task_snapshots").all();
+    if (dbTasks.length !== bundle.taskMappings.length) {
+      diffs.push(`task_snapshots count differs: target=${dbTasks.length} vs bundle=${bundle.taskMappings.length}`);
+    } else {
+      const dbMap = new Map(dbTasks.map((r) => [r.issue_id, r]));
+      for (const t of bundle.taskMappings) {
+        const cur = dbMap.get(t.issue_id);
+        if (!cur || canonicalStringify(cur) !== canonicalStringify(t)) {
+          diffs.push(`task_snapshots row ${t.issue_id} differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    const dbRoles = this.db.prepare("SELECT * FROM task_role_bindings").all();
+    if (dbRoles.length !== bundle.roleBindings.length) {
+      diffs.push(`task_role_bindings count differs: target=${dbRoles.length} vs bundle=${bundle.roleBindings.length}`);
+    } else {
+      const dbMap = new Map(dbRoles.map((r) => [r.id, r]));
+      for (const b of bundle.roleBindings) {
+        const cur = dbMap.get(b.id);
+        if (!cur || canonicalStringify({ ...cur, revoked_at: cur.revoked_at ?? null }) !== canonicalStringify({ ...b, revoked_at: b.revoked_at ?? null })) {
+          diffs.push(`task_role_bindings row ${b.id} differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    const dbSessions = this.db.prepare("SELECT * FROM external_sessions").all();
+    if (dbSessions.length !== bundle.sessions.length) {
+      diffs.push(`external_sessions count differs: target=${dbSessions.length} vs bundle=${bundle.sessions.length}`);
+    } else {
+      const dbMap = new Map(dbSessions.map((r) => [r.session_id, r]));
+      for (const s of bundle.sessions) {
+        const cur = dbMap.get(s.sessionId);
+        if (!cur) {
+          diffs.push(`external_sessions row ${s.sessionId} missing in target DB`);
+          break;
+        }
+        const expectedRestoredAuthState = s.revokedAt ? "revoked" : "needs_reauthorization";
+        const authMatches = cur.auth_state === s.authState || cur.auth_state === expectedRestoredAuthState;
+        const revMatches = (cur.revoked_at ?? null) === (s.revokedAt ?? null);
+        const normCur = {
+          sessionId: cur.session_id,
+          companyId: cur.company_id,
+          projectId: cur.project_id,
+          issueId: cur.issue_id,
+          principalId: cur.principal_id,
+          role: cur.role,
+          toolId: cur.tool_id,
+          agentId: cur.agent_id,
+          sessionRef: cur.session_ref,
+          sanitizedUrl: cur.sanitized_url ?? null,
+          workdir: cur.workdir ?? null,
+          createdBy: cur.created_by,
+          createdAt: cur.created_at,
+          revokedAt: cur.revoked_at ?? null,
+          taskContext: JSON.parse(cur.task_context_json),
+        };
+        const normBundle = {
+          sessionId: s.sessionId,
+          companyId: s.companyId,
+          projectId: s.projectId,
+          issueId: s.issueId,
+          principalId: s.principalId,
+          role: s.role,
+          toolId: s.toolId,
+          agentId: s.agentId,
+          sessionRef: s.sessionRef,
+          sanitizedUrl: s.sanitizedUrl ?? null,
+          workdir: s.workdir ?? null,
+          createdBy: s.createdBy,
+          createdAt: s.createdAt,
+          revokedAt: s.revokedAt ?? null,
+          taskContext: s.taskContext,
+        };
+        if (!authMatches || !revMatches || canonicalStringify(normCur) !== canonicalStringify(normBundle)) {
+          diffs.push(`external_sessions row ${s.sessionId} differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    const dbRuns = this.db.prepare("SELECT * FROM external_runs").all();
+    if (dbRuns.length !== bundle.runs.length) {
+      diffs.push(`external_runs count differs: target=${dbRuns.length} vs bundle=${bundle.runs.length}`);
+    } else {
+      const dbMap = new Map(dbRuns.map((r) => [r.run_id, r]));
+      for (const r of bundle.runs) {
+        const cur = dbMap.get(r.run_id);
+        if (!cur || canonicalStringify(cur) !== canonicalStringify(r)) {
+          diffs.push(`external_runs row ${r.run_id} differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    const dbArtifacts = this.db.prepare("SELECT * FROM artifact_versions").all();
+    if (dbArtifacts.length !== bundle.artifactVersions.length) {
+      diffs.push(`artifact_versions count differs: target=${dbArtifacts.length} vs bundle=${bundle.artifactVersions.length}`);
+    } else {
+      const dbMap = new Map(dbArtifacts.map((a) => [a.artifact_version_id, a]));
+      for (const a of bundle.artifactVersions) {
+        const cur = dbMap.get(a.artifact_version_id);
+        if (!cur || canonicalStringify(cur) !== canonicalStringify(a)) {
+          diffs.push(`artifact_versions row ${a.artifact_version_id} differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    const dbEvents = this.db.prepare("SELECT * FROM trace_events").all();
+    if (dbEvents.length !== parsedEvents.length) {
+      diffs.push(`trace_events count differs: target=${dbEvents.length} vs bundle=${parsedEvents.length}`);
+    } else {
+      const dbMap = new Map(dbEvents.map((e) => [eventCompositeKey(e.company_id, e.event_id), e]));
+      for (const evt of parsedEvents) {
+        const key = eventCompositeKey(evt.companyId, evt.eventId);
+        const cur = dbMap.get(key);
+        const meta = metaByKey.get(key);
+        const expectedHash = computeCanonicalEventIdempotencyHash(evt);
+        if (
+          !cur ||
+          cur.idempotency_hash !== expectedHash ||
+          cur.server_seq !== evt.serverSeq ||
+          (cur.original_server_seq ?? cur.server_seq) !== meta.originalServerSeq ||
+          Boolean(cur.projection_applied) !== Boolean(meta.projectionApplied) ||
+          Boolean(cur.run_projection_applied) !== Boolean(meta.runProjectionApplied) ||
+          Boolean(cur.domain_effect_applied) !== Boolean(meta.domainEffectApplied) ||
+          canonicalStringify(JSON.parse(cur.canonical_json)) !== canonicalStringify(evt)
+        ) {
+          diffs.push(`trace_events row (${evt.companyId}, ${evt.eventId}) differs from target DB`);
+          break;
+        }
+      }
+    }
+
+    return diffs;
+  }
+
+  validateRestoreBundle(bundle) {
+    const supportedFormats = new Set(["aiworkhub.trace-bundle.v0.2.1-v0.1", "aiworkhub.trace-bundle.v0.2.1-r1"]);
+    if (!bundle || typeof bundle !== "object" || !supportedFormats.has(bundle.format)) {
+      return { ok: false, status: 400, error: "invalid_bundle_format" };
+    }
+    if (typeof bundle.traceJsonl !== "string" || !bundle.manifest || typeof bundle.manifest !== "object") {
+      return { ok: false, status: 400, error: "missing_manifest_or_jsonl" };
+    }
+    for (const arrKey of ["taskMappings", "roleBindings", "sessions", "runs", "artifactVersions", "eventMeta"]) {
+      if (!Array.isArray(bundle[arrKey])) {
+        return { ok: false, status: 400, error: `missing_or_invalid_${arrKey}` };
+      }
+    }
+
+    const m = bundle.manifest;
+    const expectedBundleVer = bundle.format === "aiworkhub.trace-bundle.v0.2.1-v0.1" ? "v0.1" : "r1";
+    if (m.schemaVersion !== "0.2.1" || m.bundleVersion !== expectedBundleVer) {
+      return { ok: false, status: 400, error: "unsupported_manifest_version" };
+    }
+
+    // P1-03: Converged V0.1 support rejects company-filtered / scoped bundles before any DB touch
+    if (
+      (bundle.companyId !== null && bundle.companyId !== undefined) ||
+      m.restorable === false ||
+      (m.exportScope !== undefined && m.exportScope !== "full_backup")
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: "scoped_bundle_restore_not_supported",
+        details: [
+          "Company-filtered exports are inspection/analysis artifacts only; V0.1 only supports restoring full unfiltered backups.",
+        ],
+      };
+    }
+
+    const sectionChecks = [
+      ["traceJsonlSha256", sha256Hex(bundle.traceJsonl)],
+      ["eventMetaSha256", sha256Hex(canonicalStringify(bundle.eventMeta))],
+      ["taskMappingsSha256", sha256Hex(canonicalStringify(bundle.taskMappings))],
+      ["roleBindingsSha256", sha256Hex(canonicalStringify(bundle.roleBindings))],
+      ["sessionsSha256", sha256Hex(canonicalStringify(bundle.sessions))],
+      ["runsSha256", sha256Hex(canonicalStringify(bundle.runs))],
+      ["artifactVersionsSha256", sha256Hex(canonicalStringify(bundle.artifactVersions))],
+    ];
+    for (const [key, actual] of sectionChecks) {
+      if (m[key] !== actual) {
+        return { ok: false, status: 400, error: "manifest_checksum_mismatch", section: key };
+      }
+    }
+    if (
+      bundle.taskMappings.length !== m.taskMappingsCount ||
+      bundle.roleBindings.length !== m.roleBindingsCount ||
+      bundle.sessions.length !== m.sessionsCount ||
+      bundle.runs.length !== m.runsCount ||
+      bundle.artifactVersions.length !== m.artifactVersionsCount
+    ) {
+      return { ok: false, status: 400, error: "manifest_section_count_mismatch" };
+    }
+
+    const rawLines = bundle.traceJsonl
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    if (rawLines.length !== m.eventCount || bundle.eventMeta.length !== m.eventCount) {
+      return { ok: false, status: 400, error: "manifest_event_count_mismatch" };
+    }
+
+    const parsedEvents = [];
+    const schemaErrors = [];
+    for (let i = 0; i < rawLines.length; i += 1) {
+      let evt;
+      try {
+        evt = JSON.parse(rawLines[i]);
+      } catch {
+        schemaErrors.push({ line: i + 1, error: "invalid_json" });
+        continue;
+      }
+      const check = validateCanonicalTrace(evt);
+      if (!check.ok) {
+        schemaErrors.push({ line: i + 1, eventId: evt?.eventId, errors: check.errors });
+        continue;
+      }
+      parsedEvents.push(evt);
+    }
+    if (schemaErrors.length > 0) {
+      return { ok: false, status: 400, error: "trace_schema_validation_failed", schemaErrors };
+    }
+
+    // P1-02: Primary & business key uniqueness + structural field checks
+    const duplicateKeyErrors = [];
+    const taskByIssue = new Map();
+    for (const t of bundle.taskMappings) {
+      if (!t || typeof t.issue_id !== "string" || !t.company_id || !t.project_id) {
+        return { ok: false, status: 400, error: "invalid_task_mapping_record" };
+      }
+      if (taskByIssue.has(t.issue_id)) {
+        duplicateKeyErrors.push(`Duplicate taskMappings issue_id: ${t.issue_id}`);
+      } else {
+        taskByIssue.set(t.issue_id, t);
+      }
+    }
+
+    const roleBindingIds = new Set();
+    for (const b of bundle.roleBindings) {
+      if (!b || typeof b.id !== "string" || !b.company_id || !b.project_id || !b.issue_id || !b.principal_id) {
+        return { ok: false, status: 400, error: "invalid_role_binding_record" };
+      }
+      if (!["executor", "ai_reviewer", "observer"].includes(b.role)) {
+        return { ok: false, status: 400, error: `invalid_role_binding_role:${b.id}` };
+      }
+      if (roleBindingIds.has(b.id)) {
+        duplicateKeyErrors.push(`Duplicate roleBindings id: ${b.id}`);
+      } else {
+        roleBindingIds.add(b.id);
+      }
+    }
+
+    const sessionsById = new Map();
+    for (const s of bundle.sessions) {
+      if (!s || !s.sessionId || !s.companyId || !s.projectId || !s.issueId || !s.principalId) {
+        return { ok: false, status: 400, error: "invalid_session_record" };
+      }
+      if (s.role !== "executor" && s.role !== "ai_reviewer") {
+        return { ok: false, status: 400, error: `invalid_session_role:${s.sessionId}` };
+      }
+      if ("tokenHash" in s || "token_hash" in s || "token" in s) {
+        return { ok: false, status: 400, error: "bundle_must_not_contain_credentials" };
+      }
+      if (sessionsById.has(s.sessionId)) {
+        duplicateKeyErrors.push(`Duplicate sessionId: ${s.sessionId}`);
+      } else {
+        sessionsById.set(s.sessionId, s);
+      }
+    }
+
+    const runsById = new Map();
+    for (const r of bundle.runs) {
+      if (!r || !r.run_id || !r.session_id || !r.company_id || !r.project_id || !r.issue_id || !r.principal_id) {
+        return { ok: false, status: 400, error: "invalid_run_record" };
+      }
+      if (runsById.has(r.run_id)) {
+        duplicateKeyErrors.push(`Duplicate run_id: ${r.run_id}`);
+      } else {
+        runsById.set(r.run_id, r);
+      }
+    }
+
+    const artifactsById = new Map();
+    for (const a of bundle.artifactVersions) {
+      if (
+        !a ||
+        !a.artifact_version_id ||
+        !a.company_id ||
+        !a.project_id ||
+        !a.issue_id ||
+        !a.session_id ||
+        !a.run_id ||
+        !a.label ||
+        !a.published_by ||
+        !a.published_at
+      ) {
+        return { ok: false, status: 400, error: "invalid_artifact_record" };
+      }
+      if (!["server_computed", "agent_reported", "not_provided"].includes(a.digest_basis)) {
+        return { ok: false, status: 400, error: `invalid_artifact_digest_basis:${a.artifact_version_id}` };
+      }
+      if (artifactsById.has(a.artifact_version_id)) {
+        duplicateKeyErrors.push(`Duplicate artifact_version_id: ${a.artifact_version_id}`);
+      } else {
+        artifactsById.set(a.artifact_version_id, a);
+      }
+    }
+
+    const seenCompanyEvent = new Set();
+    const seenServerSeq = new Set();
+    const seenProducerTuple = new Set();
+    const eventBySeq = new Map();
+    for (const evt of parsedEvents) {
+      const ceKey = eventCompositeKey(evt.companyId, evt.eventId);
+      if (seenCompanyEvent.has(ceKey)) {
+        duplicateKeyErrors.push(`Duplicate Trace (companyId, eventId): (${evt.companyId}, ${evt.eventId})`);
+      } else {
+        seenCompanyEvent.add(ceKey);
+      }
+      if (!Number.isInteger(evt.serverSeq) || evt.serverSeq < 1) {
+        return { ok: false, status: 400, error: `invalid_server_seq:${evt.eventId}` };
+      }
+      if (seenServerSeq.has(evt.serverSeq)) {
+        duplicateKeyErrors.push(`Duplicate Trace serverSeq: ${evt.serverSeq}`);
+      } else {
+        seenServerSeq.add(evt.serverSeq);
+        eventBySeq.set(evt.serverSeq, evt);
+      }
+      if (evt.producerSeq !== undefined && evt.producerSeq !== null) {
+        const ptKey = `${evt.externalSessionId ?? ""}\0${evt.runId ?? ""}\0${evt.producerSeq}`;
+        if (seenProducerTuple.has(ptKey)) {
+          duplicateKeyErrors.push(
+            `Duplicate Trace producer tuple: (${evt.externalSessionId}, ${evt.runId}, ${evt.producerSeq})`
+          );
+        } else {
+          seenProducerTuple.add(ptKey);
+        }
+      }
+    }
+
+    const metaByKey = new Map();
+    const seenMetaSeq = new Set();
+    for (const meta of bundle.eventMeta) {
+      if (
+        !meta ||
+        typeof meta.eventId !== "string" ||
+        !Number.isInteger(meta.originalServerSeq) ||
+        typeof meta.projectionApplied !== "boolean" ||
+        typeof meta.runProjectionApplied !== "boolean" ||
+        typeof meta.domainEffectApplied !== "boolean"
+      ) {
+        return { ok: false, status: 400, error: `invalid_event_meta:${meta?.eventId ?? "unknown"}` };
+      }
+      if (seenMetaSeq.has(meta.originalServerSeq)) {
+        duplicateKeyErrors.push(`Duplicate eventMeta originalServerSeq: ${meta.originalServerSeq}`);
+        continue;
+      }
+      seenMetaSeq.add(meta.originalServerSeq);
+
+      const resolvedCompanyId =
+        typeof meta.companyId === "string" && meta.companyId
+          ? meta.companyId
+          : eventBySeq.get(meta.originalServerSeq)?.companyId ?? null;
+      if (!resolvedCompanyId) {
+        duplicateKeyErrors.push(`EventMeta ${meta.eventId} (seq=${meta.originalServerSeq}) lacks matching Trace companyId`);
+        continue;
+      }
+      const ceKey = eventCompositeKey(resolvedCompanyId, meta.eventId);
+      if (metaByKey.has(ceKey)) {
+        duplicateKeyErrors.push(`Duplicate eventMeta (companyId, eventId): (${resolvedCompanyId}, ${meta.eventId})`);
+      } else {
+        metaByKey.set(ceKey, { ...meta, companyId: resolvedCompanyId });
+      }
+    }
+
+    if (duplicateKeyErrors.length > 0) {
+      return { ok: false, status: 400, error: "duplicate_bundle_key", details: duplicateKeyErrors };
+    }
+
+    // R2-01 / P1-02: Cross-entity referential integrity preserving historical projectId on legal issue transfer within same company
+    const referentialErrors = [];
+    for (const b of bundle.roleBindings) {
+      const task = taskByIssue.get(b.issue_id);
+      if (!task) {
+        referentialErrors.push(`RoleBinding ${b.id} references unknown issue ${b.issue_id}`);
+      } else if (b.company_id !== task.company_id || typeof b.project_id !== "string" || !b.project_id.trim()) {
+        referentialErrors.push(`RoleBinding ${b.id} company/project mismatch with task ${b.issue_id}`);
+      }
+    }
+    for (const s of bundle.sessions) {
+      const task = taskByIssue.get(s.issueId);
+      if (!task) {
+        referentialErrors.push(`Session ${s.sessionId} references unknown issue ${s.issueId}`);
+      } else if (s.companyId !== task.company_id || typeof s.projectId !== "string" || !s.projectId.trim()) {
+        referentialErrors.push(`Session ${s.sessionId} company/project mismatch with task ${s.issueId}`);
+      }
+    }
+    for (const r of bundle.runs) {
+      const task = taskByIssue.get(r.issue_id);
+      const sess = sessionsById.get(r.session_id);
+      if (!task) {
+        referentialErrors.push(`Run ${r.run_id} references unknown issue ${r.issue_id}`);
+      } else if (r.company_id !== task.company_id || typeof r.project_id !== "string" || !r.project_id.trim()) {
+        referentialErrors.push(`Run ${r.run_id} company/project mismatch with task ${r.issue_id}`);
+      }
+      if (!sess) {
+        referentialErrors.push(`Run ${r.run_id} references unknown session ${r.session_id}`);
+      } else if (
+        r.company_id !== sess.companyId ||
+        r.project_id !== sess.projectId ||
+        r.issue_id !== sess.issueId ||
+        r.principal_id !== sess.principalId ||
+        r.role !== sess.role
+      ) {
+        referentialErrors.push(`Run ${r.run_id} identity/issue mismatch with session ${r.session_id}`);
+      }
+    }
+    for (const a of bundle.artifactVersions) {
+      const task = taskByIssue.get(a.issue_id);
+      const sess = sessionsById.get(a.session_id);
+      const run = runsById.get(a.run_id);
+      if (!task) {
+        referentialErrors.push(`Artifact ${a.artifact_version_id} references unknown issue ${a.issue_id}`);
+      } else if (a.company_id !== task.company_id || typeof a.project_id !== "string" || !a.project_id.trim()) {
+        referentialErrors.push(`Artifact ${a.artifact_version_id} company/project mismatch with task ${a.issue_id}`);
+      }
+      if (!sess) {
+        referentialErrors.push(`Artifact ${a.artifact_version_id} references unknown session ${a.session_id}`);
+      } else if (a.company_id !== sess.companyId || a.project_id !== sess.projectId || a.issue_id !== sess.issueId) {
+        referentialErrors.push(`Artifact ${a.artifact_version_id} scope mismatch with session ${a.session_id}`);
+      }
+      if (!run) {
+        referentialErrors.push(`Artifact ${a.artifact_version_id} references unknown run ${a.run_id}`);
+      } else if (run.session_id !== a.session_id) {
+        referentialErrors.push(`Artifact ${a.artifact_version_id} session ${a.session_id} mismatches run session ${run.session_id}`);
+      }
+    }
+    for (const evt of parsedEvents) {
+      const task = taskByIssue.get(evt.issueId);
+      if (!task) {
+        referentialErrors.push(`Event ${evt.eventId} references unknown issue ${evt.issueId}`);
+      } else if (evt.companyId !== task.company_id || typeof evt.projectId !== "string" || !evt.projectId.trim()) {
+        referentialErrors.push(`Event ${evt.eventId} company/project mismatch with task ${evt.issueId}`);
+      }
+      const meta = metaByKey.get(eventCompositeKey(evt.companyId, evt.eventId));
+      if (!meta || meta.originalServerSeq !== evt.serverSeq) {
+        referentialErrors.push(`EventMeta for (${evt.companyId}, ${evt.eventId}) missing or originalServerSeq mismatches serverSeq`);
+      }
+    }
+    if (referentialErrors.length > 0) {
+      return { ok: false, status: 409, error: "snapshot_trace_mismatch", details: referentialErrors };
+    }
+
+    // P1-02: Deterministic full Trace replay vs snapshot equivalence check
+    const replayed = replayCanonicalEventsForBundle({
+      parsedEvents,
+      sessionsById,
+      maxProducerSeqJump: this.maxProducerSeqJump,
+    });
+    if (replayed.errors.length > 0) {
+      return { ok: false, status: 400, error: "trace_replay_validation_failed", details: replayed.errors };
+    }
+
+    const consistencyErrors = [];
+    if (bundle.runs.length !== replayed.runs.size) {
+      consistencyErrors.push(`Run count mismatch: snapshot=${bundle.runs.length} vs replayed=${replayed.runs.size}`);
+    }
+    for (const r of bundle.runs) {
+      const exp = replayed.runs.get(r.run_id);
+      if (!exp) {
+        consistencyErrors.push(`Snapshot run ${r.run_id} has no matching Trace history`);
+        continue;
+      }
+      if (
+        r.session_id !== exp.session_id ||
+        r.company_id !== exp.company_id ||
+        r.project_id !== exp.project_id ||
+        r.issue_id !== exp.issue_id ||
+        r.principal_id !== exp.principal_id ||
+        r.role !== exp.role ||
+        r.run_state !== exp.run_state ||
+        r.highest_producer_seq !== exp.highest_producer_seq ||
+        r.is_terminal !== exp.is_terminal ||
+        r.last_occurred_at !== exp.last_occurred_at ||
+        canonicalStringify(parseGapRanges(r.sequence_gaps_json)) !== canonicalStringify(parseGapRanges(exp.sequence_gaps_json))
+      ) {
+        consistencyErrors.push(`Snapshot run ${r.run_id} diverges from Trace replay`);
+      }
+    }
+
+    if (bundle.artifactVersions.length !== replayed.artifacts.size) {
+      consistencyErrors.push(
+        `Artifact count mismatch: snapshot=${bundle.artifactVersions.length} vs replayed=${replayed.artifacts.size}`
+      );
+    }
+    for (const a of bundle.artifactVersions) {
+      const exp = replayed.artifacts.get(a.artifact_version_id);
+      if (!exp) {
+        consistencyErrors.push(`Snapshot artifact ${a.artifact_version_id} has no matching Trace publish event`);
+        continue;
+      }
+      if (
+        a.company_id !== exp.company_id ||
+        a.project_id !== exp.project_id ||
+        a.issue_id !== exp.issue_id ||
+        a.session_id !== exp.session_id ||
+        a.run_id !== exp.run_id ||
+        a.label !== exp.label ||
+        (a.sha256 ?? null) !== exp.sha256 ||
+        a.digest_basis !== exp.digest_basis ||
+        (a.media_type ?? null) !== exp.media_type ||
+        a.published_by !== exp.published_by ||
+        a.published_at !== exp.published_at ||
+        a.ai_review_state !== exp.ai_review_state ||
+        (a.latest_ai_recommendation ?? null) !== exp.latest_ai_recommendation ||
+        a.human_review_state !== exp.human_review_state ||
+        (a.latest_human_decision ?? null) !== exp.latest_human_decision ||
+        a.approval_state !== exp.approval_state ||
+        (a.latest_approval_decision ?? null) !== exp.latest_approval_decision
+      ) {
+        consistencyErrors.push(`Snapshot artifact ${a.artifact_version_id} identity or state diverges from Trace replay`);
+      }
+    }
+
+    for (const evt of parsedEvents) {
+      const ceKey = eventCompositeKey(evt.companyId, evt.eventId);
+      const meta = metaByKey.get(ceKey);
+      const expEff = replayed.eventEffects.get(ceKey);
+      if (
+        Boolean(meta.runProjectionApplied) !== Boolean(expEff.runProjectionApplied) ||
+        Boolean(meta.domainEffectApplied) !== Boolean(expEff.domainEffectApplied) ||
+        Boolean(meta.projectionApplied) !== Boolean(expEff.projectionApplied)
+      ) {
+        consistencyErrors.push(`EventMeta flags for (${evt.companyId}, ${evt.eventId}) diverge from Trace replay`);
+      }
+    }
+
+    if (consistencyErrors.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        error: "snapshot_trace_mismatch",
+        details: consistencyErrors,
+      };
+    }
+
+    // P1-03: Check target DB business row count & support strictly (a) empty target full restore or (b) exact identical idempotent retry
+    const businessCount = [
+      "task_snapshots",
+      "task_role_bindings",
+      "external_sessions",
+      "external_runs",
+      "artifact_versions",
+      "trace_events",
+    ].reduce((acc, tbl) => acc + Number(this.db.prepare(`SELECT count(*) AS cnt FROM ${tbl}`).get().cnt), 0);
+
+    const conflicts = [];
+    for (const evt of parsedEvents) {
+      const existing = this.db
+        .prepare("SELECT idempotency_hash FROM trace_events WHERE company_id = ? AND event_id = ?")
+        .get(evt.companyId, evt.eventId);
+      if (existing && existing.idempotency_hash !== computeCanonicalEventIdempotencyHash(evt)) {
+        conflicts.push({ eventId: evt.eventId, companyId: evt.companyId, reason: "canonical_payload_mismatch" });
+      }
+    }
+
+    if (businessCount === 0) {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          valid: true,
+          restoreMode: "empty_target_full_restore",
+          schemaErrors: [],
+          conflicts: [],
+          idempotentSkips: 0,
+          toInsert: parsedEvents.length,
+          totalLines: rawLines.length,
+          parsedEvents,
+          metaByKey,
+        },
+      };
+    }
+
+    const targetDiffs = this.compareTargetDbToBundle(bundle, parsedEvents, metaByKey);
+    if (conflicts.length === 0 && targetDiffs.length === 0) {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          valid: true,
+          restoreMode: "idempotent_retry",
+          schemaErrors: [],
+          conflicts: [],
+          idempotentSkips: parsedEvents.length,
+          toInsert: 0,
+          totalLines: rawLines.length,
+          parsedEvents,
+          metaByKey,
+        },
+      };
+    }
+
+    return {
+      ok: false,
+      status: 409,
+      error: "incremental_or_non_empty_restore_not_supported",
+      conflicts,
+      details:
+        targetDiffs.length > 0
+          ? targetDiffs
+          : ["Target business database is non-empty and does not match this bundle exactly."],
+    };
+  }
+
+  applyRestoreBundle(bundle) {
+    const check = this.validateRestoreBundle(bundle);
+    if (!check.ok) return check;
+    if (check.data.restoreMode === "idempotent_retry") {
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          restored: true,
+          restoreMode: "idempotent_retry",
+          insertedEvents: 0,
+          idempotentSkips: check.data.idempotentSkips,
+        },
+      };
+    }
+
+    return withImmediateTransaction(this.db, () => {
+      for (const t of bundle.taskMappings) {
+        this.db
+          .prepare(
+            `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            t.issue_id,
+            t.company_id,
+            t.project_id,
+            t.identifier,
+            t.title,
+            t.status,
+            t.assignee_user_id,
+            t.task_context_json,
+            t.fetched_at
+          );
+      }
+
+      for (const b of bundle.roleBindings) {
+        this.db
+          .prepare(
+            `INSERT INTO task_role_bindings (id, company_id, project_id, issue_id, principal_id, role, created_by, created_at, revoked_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(b.id, b.company_id, b.project_id, b.issue_id, b.principal_id, b.role, b.created_by, b.created_at, b.revoked_at ?? null);
+      }
+
+      for (const s of bundle.sessions) {
+        // M2-4: Restored external sessions never receive a fake token hash; they are marked revoked or needs_reauthorization
+        const restoredAuthState = s.revokedAt ? "revoked" : "needs_reauthorization";
+        this.db
+          .prepare(
+            `INSERT INTO external_sessions (
+               session_id, company_id, project_id, issue_id, principal_id, role, tool_id, agent_id,
+               session_ref, sanitized_url, workdir, token_hash, auth_state, created_by, created_at, revoked_at, task_context_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            s.sessionId,
+            s.companyId,
+            s.projectId,
+            s.issueId,
+            s.principalId,
+            s.role,
+            s.toolId,
+            s.agentId,
+            s.sessionRef,
+            s.sanitizedUrl ?? null,
+            s.workdir ?? null,
+            restoredAuthState,
+            s.createdBy,
+            s.createdAt,
+            s.revokedAt ?? null,
+            JSON.stringify(s.taskContext)
+          );
+      }
+
+      for (const r of bundle.runs) {
+        this.db
+          .prepare(
+            `INSERT INTO external_runs (
+               run_id, session_id, company_id, project_id, issue_id, principal_id, role,
+               run_state, highest_producer_seq, sequence_gaps_json, is_terminal,
+               last_reported_at, last_occurred_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            r.run_id,
+            r.session_id,
+            r.company_id,
+            r.project_id,
+            r.issue_id,
+            r.principal_id,
+            r.role,
+            r.run_state,
+            r.highest_producer_seq,
+            r.sequence_gaps_json,
+            r.is_terminal,
+            r.last_reported_at,
+            r.last_occurred_at,
+            r.created_at,
+            r.updated_at
+          );
+      }
+
+      for (const a of bundle.artifactVersions) {
+        this.db
+          .prepare(
+            `INSERT INTO artifact_versions (
+               artifact_version_id, company_id, project_id, issue_id, session_id, run_id,
+               label, sha256, digest_basis, media_type, published_by, published_at,
+               ai_review_state, latest_ai_recommendation, human_review_state, latest_human_decision,
+               approval_state, latest_approval_decision
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            a.artifact_version_id,
+            a.company_id,
+            a.project_id,
+            a.issue_id,
+            a.session_id,
+            a.run_id,
+            a.label,
+            a.sha256 ?? null,
+            a.digest_basis,
+            a.media_type ?? null,
+            a.published_by,
+            a.published_at,
+            a.ai_review_state,
+            a.latest_ai_recommendation ?? null,
+            a.human_review_state,
+            a.latest_human_decision ?? null,
+            a.approval_state,
+            a.latest_approval_decision ?? null
+          );
+      }
+
+      let insertedEvents = 0;
+      const ordered = [...check.data.parsedEvents].sort((a, b) => a.serverSeq - b.serverSeq);
+      for (const evt of ordered) {
+        const meta = check.data.metaByKey.get(eventCompositeKey(evt.companyId, evt.eventId));
+        const idempotencyHash = computeCanonicalEventIdempotencyHash(evt);
+        const runApplied = meta.runProjectionApplied ? 1 : 0;
+        const domainApplied = meta.domainEffectApplied ? 1 : 0;
+        const projApplied = meta.projectionApplied ? 1 : 0;
+
+        this.db
+          .prepare(
+            `INSERT INTO trace_events (
+               server_seq, original_server_seq, company_id, issue_id, event_id, idempotency_hash,
+               event_scope, event_type, external_session_id, run_id, producer_seq, occurred_at,
+               recorded_at, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            evt.serverSeq,
+            meta.originalServerSeq,
+            evt.companyId,
+            evt.issueId,
+            evt.eventId,
+            idempotencyHash,
+            evt.eventScope,
+            evt.eventType,
+            evt.externalSessionId ?? null,
+            evt.runId ?? null,
+            evt.producerSeq ?? null,
+            evt.occurredAt,
+            evt.recordedAt,
+            projApplied,
+            runApplied,
+            domainApplied,
+            JSON.stringify(evt)
+          );
+        insertedEvents += 1;
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        data: {
+          restored: true,
+          restoreMode: "empty_target_full_restore",
+          insertedEvents,
+          idempotentSkips: 0,
+        },
+      };
+    });
+  }
+}

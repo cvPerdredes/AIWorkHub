@@ -1,0 +1,228 @@
+{
+  "format": "aiworkhub.trace-test-vectors.v1",
+  "schema": "../schemas/trace-v0.2-candidate.schema.json",
+  "note": "Expected outcomes are design vectors only. They have not been executed against a full Draft 2020-12 validator.",
+  "valid": [
+    {
+      "name": "external-running-report",
+      "event": {
+        "schemaVersion": "0.2",
+        "eventId": "evt-run-1",
+        "sequence": 1,
+        "eventType": "external.run.started",
+        "occurredAt": "2026-12-05T09:00:00Z",
+        "recordedAt": "2026-12-05T09:00:01Z",
+        "companyId": "co-synthetic",
+        "projectId": "prj-synthetic",
+        "issueId": "iss-synthetic",
+        "externalSessionId": "sess-synthetic",
+        "runId": "run-synthetic",
+        "executionMode": "external",
+        "taskContext": {
+          "goal": "Summarize a synthetic fixture",
+          "acceptanceCriteria": ["Output includes a short summary"],
+          "role": "reviewer",
+          "snapshotAt": "2026-12-05T08:59:00Z"
+        },
+        "source": {
+          "toolId": "mock-agent",
+          "agentId": "agent-synthetic",
+          "sessionRef": "mock://session/1",
+          "sourceKind": "external",
+          "toolVersion": "0.0-test",
+          "toolVersionBasis": "agent_reported",
+          "modelId": "unknown",
+          "modelVersion": "unknown",
+          "modelVersionBasis": "unknown"
+        },
+        "actor": { "principalId": "principal-synthetic", "principalType": "external_agent" },
+        "payload": { "runState": "running" }
+      }
+    },
+    {
+      "name": "human-review-for-specific-artifact-version",
+      "event": {
+        "schemaVersion": "0.2",
+        "eventId": "evt-review-2",
+        "sequence": 2,
+        "eventType": "human.review.recorded",
+        "occurredAt": "2026-12-05T09:05:00Z",
+        "recordedAt": "2026-12-05T09:05:01Z",
+        "companyId": "co-synthetic",
+        "projectId": "prj-synthetic",
+        "issueId": "iss-synthetic",
+        "externalSessionId": "sess-synthetic",
+        "runId": "run-synthetic",
+        "executionMode": "external",
+        "taskContext": {
+          "goal": "Summarize a synthetic fixture",
+          "acceptanceCriteria": ["Output includes a short summary"],
+          "role": "reviewer",
+          "snapshotAt": "2026-12-05T08:59:00Z"
+        },
+        "source": {
+          "toolId": "mock-agent",
+          "agentId": "agent-synthetic",
+          "sessionRef": "mock://session/1",
+          "sourceKind": "external",
+          "toolVersion": "0.0-test",
+          "toolVersionBasis": "agent_reported",
+          "modelId": "unknown",
+          "modelVersion": "unknown",
+          "modelVersionBasis": "unknown"
+        },
+        "actor": { "principalId": "user-synthetic", "principalType": "human" },
+        "artifactVersion": {
+          "artifactVersionId": "artifact-v1",
+          "label": "Synthetic result v1",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digestBasis": "server_computed"
+        },
+        "payload": { "artifactVersionId": "artifact-v1", "decision": "accepted" }
+      }
+    },
+    {
+      "name": "external-review-request-for-specific-artifact-version",
+      "event": {
+        "schemaVersion": "0.2",
+        "eventId": "evt-request-3",
+        "sequence": 3,
+        "eventType": "external.review.requested",
+        "occurredAt": "2026-12-05T09:06:00Z",
+        "recordedAt": "2026-12-05T09:06:01Z",
+        "companyId": "co-synthetic",
+        "projectId": "prj-synthetic",
+        "issueId": "iss-synthetic",
+        "externalSessionId": "sess-synthetic",
+        "runId": "run-synthetic",
+        "executionMode": "external",
+        "taskContext": {
+          "goal": "Summarize a synthetic fixture",
+          "acceptanceCriteria": ["Output includes a short summary"],
+          "role": "reviewer",
+          "snapshotAt": "2026-12-05T08:59:00Z"
+        },
+        "source": {
+          "toolId": "mock-agent",
+          "agentId": "agent-synthetic",
+          "sessionRef": "mock://session/1",
+          "sourceKind": "external",
+          "toolVersion": "0.0-test",
+          "toolVersionBasis": "agent_reported",
+          "modelId": "unknown",
+          "modelVersion": "unknown",
+          "modelVersionBasis": "unknown"
+        },
+        "actor": { "principalId": "principal-synthetic", "principalType": "external_agent" },
+        "artifactVersion": {
+          "artifactVersionId": "artifact-v1",
+          "label": "Synthetic result v1",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "digestBasis": "server_computed"
+        },
+        "payload": { "artifactVersionId": "artifact-v1" }
+      }
+    },
+    {
+      "name": "managed-run-start-observed-by-extension",
+      "event": {
+        "schemaVersion": "0.2",
+        "eventId": "evt-managed-1",
+        "sequence": 1,
+        "eventType": "managed.run.started",
+        "occurredAt": "2026-12-05T09:10:00Z",
+        "recordedAt": "2026-12-05T09:10:01Z",
+        "companyId": "co-synthetic",
+        "projectId": "prj-synthetic",
+        "issueId": "iss-synthetic",
+        "externalSessionId": "sess-managed-synthetic",
+        "runId": "run-managed-synthetic",
+        "executionMode": "managed",
+        "taskContext": {
+          "goal": "Summarize a synthetic fixture",
+          "acceptanceCriteria": ["Output includes a short summary"],
+          "role": "reviewer",
+          "snapshotAt": "2026-12-05T09:09:00Z"
+        },
+        "source": {
+          "toolId": "paperclip-codex-local",
+          "agentId": "agent-synthetic",
+          "sessionRef": "paperclip-run://run-managed-synthetic",
+          "sourceKind": "paperclip_managed",
+          "toolVersion": "unknown",
+          "toolVersionBasis": "unknown",
+          "modelId": "unknown",
+          "modelVersion": "unknown",
+          "modelVersionBasis": "unknown"
+        },
+        "actor": { "principalId": "extension-synthetic", "principalType": "extension_service" },
+        "payload": { "runState": "running" }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "invalid-calendar-timestamp",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [{ "op": "replace", "path": "/occurredAt", "value": "2026-02-30T12:00:00Z" }]
+    },
+    {
+      "name": "agent-claims-human-verification",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [{ "op": "add", "path": "/payload/human_verified", "value": true }]
+    },
+    {
+      "name": "agent-claims-task-completion",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [{ "op": "replace", "path": "/payload", "value": { "runState": "done" } }]
+    },
+    {
+      "name": "raw-prompt-extra-field",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [{ "op": "add", "path": "/raw_prompt", "value": "synthetic prompt" }]
+    },
+    {
+      "name": "forged-human-actor",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [{ "op": "replace", "path": "/actor/principalType", "value": "human" }]
+    },
+    {
+      "name": "human-approval-from-agent",
+      "expected": "reject",
+      "basedOn": "human-review-for-specific-artifact-version",
+      "operations": [
+        { "op": "replace", "path": "/eventType", "value": "human.approval.recorded" },
+        { "op": "replace", "path": "/actor/principalType", "value": "external_agent" },
+        { "op": "replace", "path": "/payload", "value": { "artifactVersionId": "artifact-v1", "decision": "approved" } }
+      ]
+    },
+    {
+      "name": "payload-type-mismatch",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [
+        { "op": "replace", "path": "/eventType", "value": "external.run.heartbeat" },
+        { "op": "replace", "path": "/payload", "value": { "runState": "completed_reported" } }
+      ]
+    },
+    {
+      "name": "unknown-event",
+      "expected": "reject",
+      "basedOn": "external-running-report",
+      "operations": [{ "op": "replace", "path": "/eventType", "value": "external.scheduler.trigger" }]
+    }
+  ],
+  "serviceLevelCases": [
+    "Same eventId and same canonical hash returns idempotent success without a second row.",
+    "Same eventId and different hash returns 409 and preserves the first row.",
+    "Same externalSessionId and sequence with a different event returns 409.",
+    "Late lower sequence is retained for audit but cannot roll back the Run projection.",
+    "Body-supplied actor, source, companyId, projectId, issueId, or session binding is rejected before persistence.",
+    "An external report does not create a Paperclip Scheduler or Heartbeat Run."
+  ]
+}

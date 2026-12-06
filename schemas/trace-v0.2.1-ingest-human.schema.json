@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aiworkhub.local/schemas/trace-v0.2.1-ingest-human.schema.json",
+  "title": "AI WorkHub Human Task-Level Ingest Input v0.2.1",
+  "description": "Strict input schema for Paperclip Board user task progress, handoff, participant link, next action, and feedback events.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId", "occurredAt", "eventType", "payload"],
+  "properties": {
+    "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "externalSessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "eventType": {
+      "enum": [
+        "human.task.progress_recorded",
+        "human.task.handoff_recorded",
+        "human.task.participant_linked",
+        "human.task.next_action_set",
+        "human.feedback.recorded"
+      ]
+    },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.progress_recorded" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "statusNote": { "type": "string", "maxLength": 500 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.handoff_recorded" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fromParticipant", "toParticipant", "summary"],
+            "properties": {
+              "fromParticipant": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "toParticipant": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "nextAction": { "type": "string", "maxLength": 1000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.participant_linked" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["participantId", "participantType", "role"],
+            "properties": {
+              "participantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "participantType": { "enum": ["human", "external_agent", "ai_reviewer"] },
+              "role": { "enum": ["executor", "ai_reviewer", "observer"] },
+              "toolId": { "type": "string", "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.next_action_set" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["nextAction"],
+            "properties": {
+              "nextAction": { "type": "string", "minLength": 1, "maxLength": 1000 },
+              "owner": { "type": "string", "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.feedback.recorded" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "rating": { "enum": ["positive", "neutral", "negative"] },
+              "targetEventId": { "type": "string", "maxLength": 128 }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

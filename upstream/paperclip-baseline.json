@@ -1,0 +1,11 @@
+{
+  "product": "Paperclip",
+  "pinnedVersion": "v2026.1202.0",
+  "pinnedCommit": "1ffe1fecb0d2dab06987d89069fe502842f75d9b",
+  "archiveSha256": "a4ddc3034c6fe9d728c5aedcc6ffd0987dd265c0b993db2dc5184bdbc20b50d2",
+  "sourcePath": "D:\\Workspace\\AIWorkHub\\phase0\\evidence\\paperclip-source-v2026.1202.0",
+  "packageVersionObserved": "0.3.1",
+  "coreModifications": 0,
+  "schedulerEnabled": false,
+  "managedModeEnabled": false
+}

@@ -1,0 +1,69 @@
+export class PaperclipClient {
+  constructor(baseUrl = process.env.PAPERCLIP_URL ?? "http://127.0.0.1:3100") {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
+  }
+
+  async fetchJson(route) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch(`${this.baseUrl}${route}`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      const text = await res.text();
+      let json = null;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        json = { raw: text };
+      }
+      return { ok: res.ok, status: res.status, json };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        unreachable: true,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async getHealth() {
+    return this.fetchJson("/api/health");
+  }
+
+  async getIssue(issueId) {
+    return this.fetchJson(`/api/issues/${encodeURIComponent(issueId)}`);
+  }
+
+  async listCompanyIssues(companyId) {
+    return this.fetchJson(`/api/companies/${encodeURIComponent(companyId)}/issues`);
+  }
+
+  async listCompanies() {
+    return this.fetchJson("/api/companies");
+  }
+}
+
+export function buildTaskContextSnapshot(issue, role, snapshotAt) {
+  const title = typeof issue.title === "string" ? issue.title : "Untitled Issue";
+  const description = typeof issue.description === "string" ? issue.description.trim() : "";
+  const goal = description ? `${title}\n${description}`.slice(0, 4000) : title.slice(0, 4000);
+  const criteriaLines = description
+    ? description
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+        .slice(0, 50)
+        .map((line) => line.slice(0, 1000))
+    : [title.slice(0, 1000)];
+  return {
+    goal,
+    acceptanceCriteria: criteriaLines.length > 0 ? criteriaLines : [title.slice(0, 1000)],
+    role,
+    snapshotAt,
+  };
+}

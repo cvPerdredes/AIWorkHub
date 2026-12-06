@@ -1,0 +1,586 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aiworkhub.local/schemas/trace-v0.2.1-revised.schema.json",
+  "title": "AI WorkHub Trace v0.2.1 revised canonical event",
+  "description": "Server-normalized Trace v0.2.1 export record addressing R1-R6. Do not use this schema as authentication for raw ingest requests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "eventId",
+    "serverSeq",
+    "eventScope",
+    "eventType",
+    "occurredAt",
+    "recordedAt",
+    "companyId",
+    "projectId",
+    "issueId",
+    "executionMode",
+    "taskContext",
+    "source",
+    "actor",
+    "payload"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "0.2.1" },
+    "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "serverSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "producerSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "eventScope": {
+      "enum": ["task", "session", "run", "review", "approval", "feedback"]
+    },
+    "eventType": {
+      "enum": [
+        "external.run.started",
+        "external.run.heartbeat",
+        "external.run.status_reported",
+        "external.artifact.published",
+        "external.review.requested",
+        "managed.run.started",
+        "managed.run.heartbeat",
+        "managed.run.status_observed",
+        "managed.artifact.published",
+        "managed.review.requested",
+        "ai.review.recorded",
+        "human.review.recorded",
+        "human.approval.recorded",
+        "human.task.progress_recorded",
+        "human.task.handoff_recorded",
+        "human.task.participant_linked",
+        "human.task.next_action_set",
+        "human.feedback.recorded",
+        "system.session_stale"
+      ]
+    },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "recordedAt": { "type": "string", "format": "date-time" },
+    "companyId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "projectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "issueId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "externalSessionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "executionMode": { "enum": ["external", "managed", "human_manual"] },
+    "taskContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["goal", "acceptanceCriteria", "role", "snapshotAt"],
+      "properties": {
+        "goal": { "type": "string", "maxLength": 4000 },
+        "acceptanceCriteria": {
+          "type": "array",
+          "maxItems": 50,
+          "items": { "type": "string", "maxLength": 1000 }
+        },
+        "role": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "snapshotAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "toolId",
+        "agentId",
+        "sessionRef",
+        "sourceKind",
+        "toolVersion",
+        "toolVersionBasis",
+        "modelId",
+        "modelVersion",
+        "modelVersionBasis"
+      ],
+      "properties": {
+        "toolId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "agentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sessionRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Opaque WorkHub reference. Raw external session URLs are stored separately after sanitization."
+        },
+        "sourceKind": { "enum": ["external", "paperclip_managed", "human_board"] },
+        "toolVersion": { "type": "string", "maxLength": 128 },
+        "toolVersionBasis": { "enum": ["server_observed", "agent_reported", "unknown"] },
+        "modelId": { "type": "string", "maxLength": 128 },
+        "modelVersion": { "type": "string", "maxLength": 128 },
+        "modelVersionBasis": { "enum": ["server_observed", "agent_reported", "unknown"] }
+      }
+    },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principalId", "principalType"],
+      "properties": {
+        "principalId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "principalType": {
+          "enum": ["external_agent", "ai_reviewer", "managed_agent", "human", "extension_service"]
+        },
+        "assignedRole": {
+          "enum": ["executor", "ai_reviewer", "human_owner", "observer", "system"]
+        }
+      }
+    },
+    "artifactVersion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifactVersionId", "label", "digestBasis"],
+      "properties": {
+        "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+        "digestBasis": { "enum": ["server_computed", "agent_reported", "not_provided"] },
+        "mediaType": { "type": "string", "maxLength": 128 }
+      },
+        "allOf": [
+        {
+          "if": { "type": "object", "properties": { "digestBasis": { "const": "server_computed" } } },
+          "then": { "required": ["sha256"], "properties": { "sha256": {} } }
+        },
+        {
+          "if": { "type": "object", "properties": { "digestBasis": { "const": "not_provided" } } },
+          "then": { "not": { "required": ["sha256"], "properties": { "sha256": {} } } }
+        }
+      ]
+    },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "type": "object", "properties": { "eventScope": { "const": "run" } } },
+      "then": {
+        "required": ["externalSessionId", "runId", "producerSeq"],
+        "properties": {
+          "externalSessionId": {},
+          "runId": {},
+          "producerSeq": {}
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventScope": { "const": "session" } } },
+      "then": {
+        "required": ["externalSessionId"],
+        "properties": {
+          "externalSessionId": {}
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } } } },
+      "then": {
+        "not": {
+          "required": ["producerSeq"],
+          "properties": { "producerSeq": {} }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.run.started" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "run" },
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["external_agent", "ai_reviewer"] } } },
+          "executionMode": { "const": "external" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": { "runState": { "const": "running" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.run.heartbeat" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "run" },
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["external_agent", "ai_reviewer"] } } },
+          "executionMode": { "const": "external" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": {
+              "runState": { "enum": ["running", "waiting", "blocked"] },
+              "progressSummary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.run.status_reported" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "run" },
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["external_agent", "ai_reviewer"] } } },
+          "executionMode": { "const": "external" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": {
+              "runState": { "enum": ["running", "waiting", "blocked", "completed_reported", "failed", "cancelled"] },
+              "progressSummary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.artifact.published" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "run" },
+          "artifactVersion": {},
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["external_agent", "ai_reviewer"] } } },
+          "executionMode": { "const": "external" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.review.requested" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "run" },
+          "artifactVersion": {},
+          "actor": { "type": "object", "properties": { "principalType": { "const": "external_agent" } } },
+          "executionMode": { "const": "external" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "summary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "managed.run.started" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "run" },
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["managed_agent", "extension_service"] } } },
+          "executionMode": { "const": "managed" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": { "runState": { "const": "running" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "managed.run.heartbeat" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "run" },
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["managed_agent", "extension_service"] } } },
+          "executionMode": { "const": "managed" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": {
+              "runState": { "enum": ["running", "waiting", "blocked"] },
+              "progressSummary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "managed.run.status_observed" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "run" },
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["managed_agent", "extension_service"] } } },
+          "executionMode": { "const": "managed" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": {
+              "runState": { "enum": ["running", "waiting", "blocked", "completed_reported", "failed", "cancelled"] },
+              "progressSummary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "managed.artifact.published" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "run" },
+          "artifactVersion": {},
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["managed_agent", "extension_service"] } } },
+          "executionMode": { "const": "managed" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "managed.review.requested" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "run" },
+          "artifactVersion": {},
+          "actor": { "type": "object", "properties": { "principalType": { "enum": ["managed_agent", "extension_service"] } } },
+          "executionMode": { "const": "managed" },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "ai.review.recorded" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "review" },
+          "artifactVersion": {},
+          "executionMode": { "const": "external" },
+          "actor": {
+            "type": "object",
+            "properties": {
+              "principalType": { "const": "ai_reviewer" },
+              "assignedRole": { "const": "ai_reviewer" }
+            }
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId", "recommendation", "summary"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "recommendation": { "enum": ["go", "conditional_go", "no_go"] },
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "defects": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["severity", "title"],
+                  "properties": {
+                    "severity": { "enum": ["critical", "major", "minor", "note"] },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "detail": { "type": "string", "maxLength": 2000 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.review.recorded" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "review" },
+          "artifactVersion": {},
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId", "decision"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "decision": { "enum": ["accepted", "changes_requested"] },
+              "comment": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.approval.recorded" } } },
+      "then": {
+        "required": ["artifactVersion"],
+        "properties": {
+          "eventScope": { "const": "approval" },
+          "artifactVersion": {},
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId", "decision"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "decision": { "enum": ["approved", "rejected"] },
+              "comment": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.progress_recorded" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "task" },
+          "executionMode": { "const": "human_manual" },
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "statusNote": { "type": "string", "maxLength": 500 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.handoff_recorded" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "task" },
+          "executionMode": { "const": "human_manual" },
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["fromParticipant", "toParticipant", "summary"],
+            "properties": {
+              "fromParticipant": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "toParticipant": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "nextAction": { "type": "string", "maxLength": 1000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.participant_linked" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "task" },
+          "executionMode": { "const": "human_manual" },
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["participantId", "participantType", "role"],
+            "properties": {
+              "participantId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "participantType": { "enum": ["human", "external_agent", "ai_reviewer"] },
+              "role": { "enum": ["executor", "ai_reviewer", "observer"] },
+              "toolId": { "type": "string", "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.task.next_action_set" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "task" },
+          "executionMode": { "const": "human_manual" },
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["nextAction"],
+            "properties": {
+              "nextAction": { "type": "string", "minLength": 1, "maxLength": 1000 },
+              "owner": { "type": "string", "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "human.feedback.recorded" } } },
+      "then": {
+        "properties": {
+          "eventScope": { "const": "feedback" },
+          "executionMode": { "const": "human_manual" },
+          "actor": { "type": "object", "properties": { "principalType": { "const": "human" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "rating": { "enum": ["positive", "neutral", "negative"] },
+              "targetEventId": { "type": "string", "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "system.session_stale" } } },
+      "then": {
+        "required": ["externalSessionId", "runId"],
+        "not": { "required": ["producerSeq"], "properties": { "producerSeq": {} } },
+        "properties": {
+          "externalSessionId": {},
+          "runId": {},
+          "eventScope": { "const": "session" },
+          "actor": { "type": "object", "properties": { "principalType": { "const": "extension_service" } } },
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState", "thresholdSeconds"],
+            "properties": {
+              "runState": { "const": "stale" },
+              "thresholdSeconds": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "executionMode": { "const": "external" } } },
+      "then": { "properties": { "source": { "type": "object", "properties": { "sourceKind": { "const": "external" } } } } }
+    },
+    {
+      "if": { "type": "object", "properties": { "executionMode": { "const": "managed" } } },
+      "then": { "properties": { "source": { "type": "object", "properties": { "sourceKind": { "const": "paperclip_managed" } } } } }
+    },
+    {
+      "if": { "type": "object", "properties": { "executionMode": { "const": "human_manual" } } },
+      "then": { "properties": { "source": { "type": "object", "properties": { "sourceKind": { "const": "human_board" } } } } }
+    }
+  ]
+}

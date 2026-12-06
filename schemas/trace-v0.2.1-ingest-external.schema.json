@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aiworkhub.local/schemas/trace-v0.2.1-ingest-external.schema.json",
+  "title": "AI WorkHub External Agent Ingest Input v0.2.1",
+  "description": "Strict narrow input schema for external agent/AI reviewer HTTP ingest. Server derives actor, source, companyId, projectId, issueId, externalSessionId, serverSeq, and recordedAt.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["eventId", "runId", "occurredAt", "eventType", "payload"],
+  "properties": {
+    "eventId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "producerSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "eventType": {
+      "enum": [
+        "external.run.started",
+        "external.run.heartbeat",
+        "external.run.status_reported",
+        "external.artifact.published",
+        "external.review.requested",
+        "ai.review.recorded"
+      ]
+    },
+    "artifactMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": {
+        "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+        "mediaType": { "type": "string", "maxLength": 128 }
+      }
+    },
+    "payload": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "eventType": {
+            "enum": [
+              "external.run.started",
+              "external.run.heartbeat",
+              "external.run.status_reported",
+              "external.artifact.published",
+              "external.review.requested"
+            ]
+          }
+        }
+      },
+      "then": { "required": ["producerSeq"], "properties": { "producerSeq": {} } }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.run.started" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": { "runState": { "const": "running" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.run.heartbeat" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": {
+              "runState": { "enum": ["running", "waiting", "blocked"] },
+              "progressSummary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.run.status_reported" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["runState"],
+            "properties": {
+              "runState": { "enum": ["running", "waiting", "blocked", "completed_reported", "failed", "cancelled"] },
+              "progressSummary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.artifact.published" } } },
+      "then": {
+        "required": ["artifactMetadata"],
+        "properties": {
+          "artifactMetadata": {},
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "external.review.requested" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "summary": { "type": "string", "maxLength": 2000 }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "type": "object", "properties": { "eventType": { "const": "ai.review.recorded" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifactVersionId", "recommendation", "summary"],
+            "properties": {
+              "artifactVersionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+              "recommendation": { "enum": ["go", "conditional_go", "no_go"] },
+              "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+              "defects": {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["severity", "title"],
+                  "properties": {
+                    "severity": { "enum": ["critical", "major", "minor", "note"] },
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "detail": { "type": "string", "maxLength": 2000 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
