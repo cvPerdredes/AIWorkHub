@@ -1,0 +1,46 @@
+{
+  "verifiedAt": "2026-12-07T09:38:32.714Z",
+  "paperclipUrl": "http://127.0.0.1:3100",
+  "checks": {
+    "rc04": {
+      "pass": true,
+      "firstApply": 1,
+      "afterBrowseApply": 0,
+      "mutatedStatus": 409,
+      "db3Restored": 2
+    },
+    "rc02_p2b_p2d": {
+      "pass": true,
+      "v1StatesAfterPlainApprove": "requested+approved",
+      "combinedRollbackStatus": 409,
+      "combinedStatus": 201,
+      "postRestartPendingItems": 0,
+      "handoffNextResponsible": "observer-demo"
+    },
+    "rc01_p2e": {
+      "pass": true,
+      "ps51Version": "5.1.19041.6456",
+      "gen1Events": 5,
+      "gen2Events": 6,
+      "dr1TargetDb": "rc2_dr_gen1_1796636314914",
+      "dr2TargetDb": "rc2_dr_gen2_1796636314914",
+      "dr1Associations": {
+        "verifiedTasksCount": 1,
+        "totalBundleTasks": 1,
+        "heartbeatRunsForBundleCompanies": 0
+      },
+      "dr2Associations": {
+        "verifiedTasksCount": 1,
+        "totalBundleTasks": 1,
+        "heartbeatRunsForBundleCompanies": 0
+      }
+    },
+    "rc03": {
+      "pass": true,
+      "opsPgPort": 54330,
+      "unrelatedStayedAlive": true,
+      "unownedListenerRefusalExitCode": 2
+    }
+  },
+  "pass": true
+}

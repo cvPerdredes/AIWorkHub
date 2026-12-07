@@ -5,8 +5,34 @@ let cachedInbox = null;
 let cachedAgents = null;
 let cachedTimeline = null;
 let cachedOwner = null;
+let refreshInFlight = false;
+let inboxPollTimer = null;
 // P1-01: Hold Owner session token strictly in page memory; never persist to cookies or Web Storage.
 let ownerSessionToken = null;
+
+function setSyncStatus(text, isError = false) {
+  for (const id of ["dash-sync-status", "inbox-sync-status"]) {
+    const node = document.getElementById(id);
+    if (!node) continue;
+    node.className = isError ? "error-text" : "muted";
+    node.textContent = text;
+  }
+}
+
+function stopInboxPolling() {
+  if (inboxPollTimer !== null) {
+    clearInterval(inboxPollTimer);
+    inboxPollTimer = null;
+  }
+}
+
+function startInboxPolling() {
+  stopInboxPolling();
+  inboxPollTimer = setInterval(() => {
+    if (!ownerSessionToken || document.visibilityState !== "visible" || refreshInFlight) return;
+    void refreshAll();
+  }, 12000);
+}
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -56,6 +82,12 @@ function clearSensitiveDom() {
   document.getElementById("full-inbox-wrap").replaceChildren();
   document.getElementById("timeline-table-wrap").replaceChildren();
   document.getElementById("export-preview").textContent = "";
+  const progFb = document.getElementById("prog-feedback");
+  if (progFb) {
+    progFb.className = "muted";
+    progFb.textContent = "";
+  }
+  setSyncStatus("");
   document.getElementById("sess-token-output").replaceChildren();
   document.getElementById("agent-reauth-output").replaceChildren();
 }
@@ -68,7 +100,17 @@ async function api(url, opts = {}) {
   if (ownerSessionToken && !opts.skipOwnerAuth) {
     headers.authorization = `Bearer ${ownerSessionToken}`;
   }
-  const res = await fetch(url, { ...opts, headers, credentials: "omit" });
+  let res;
+  try {
+    res = await fetch(url, { ...opts, headers, credentials: "omit" });
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      networkError: true,
+      json: { error: err instanceof Error ? err.message : "network_error" },
+    };
+  }
   let json = null;
   try {
     json = await res.json();
@@ -77,6 +119,7 @@ async function api(url, opts = {}) {
   }
   if (res.status === 401 && ownerSessionToken && !opts.skipAutoReset) {
     ownerSessionToken = null;
+    stopInboxPolling();
     clearSensitiveDom();
   }
   return { ok: res.ok, status: res.status, json };
@@ -197,9 +240,20 @@ function renderDashboardIssues(tasks) {
       el("td", {}, [
         el("strong", { textContent: t.title ?? "" }),
         document.createElement("br"),
-        el("span", { className: "muted", textContent: `${t.projectName} • ${t.category}${t.nextAction ? ` • Next: ${t.nextAction}` : ""}` }),
+        el("span", {
+          className: "muted",
+          textContent: `${t.projectName} • ${t.category}${t.stageLabel ? ` • ${t.stageLabel}` : ""}${t.nextAction ? ` • Next: ${t.nextAction}` : ""}`,
+        }),
       ]),
-      el("td", { textContent: t.currentWorker ?? "Unassigned" }),
+      el("td", {}, [
+        document.createTextNode(t.currentRunner ?? t.paperclipAssignee ?? "Unassigned"),
+        t.paperclipAssignee && t.currentRunner && t.paperclipAssignee !== t.currentRunner
+          ? el("div", { className: "muted", textContent: `Assignee: ${t.paperclipAssignee}` })
+          : null,
+        t.latestHandoff?.toParticipant
+          ? el("div", {}, [el("span", { className: "badge info", textContent: `Handoff -> ${t.latestHandoff.toParticipant}` })])
+          : null,
+      ]),
       el("td", {}, statusParts),
       el("td", {}, [btn]),
     ]);
@@ -210,8 +264,8 @@ function renderDashboardIssues(tasks) {
       el("thead", {}, [
         el("tr", {}, [
           el("th", { textContent: "Key" }),
-          el("th", { textContent: "Task / Project / Next Action" }),
-          el("th", { textContent: "Worker" }),
+          el("th", { textContent: "Task / Project / Stage & Next" }),
+          el("th", { textContent: "Runner / Assignee / Handoff" }),
           el("th", { textContent: "Status" }),
           el("th", { textContent: "" }),
         ]),
@@ -219,6 +273,41 @@ function renderDashboardIssues(tasks) {
       el("tbody", {}, rows),
     ])
   );
+}
+
+function buildInboxArtifactButtons(artifactVersionId, pendingActions = [], readAt = null, itemKey = null) {
+  const btns = [];
+  if (pendingActions.includes("review_and_approve")) {
+    const bothBtn = el("button", { className: "approve", type: "button", textContent: "Accept & Approve" });
+    bothBtn.addEventListener("click", () => void reviewAndApproveVersion(artifactVersionId));
+    btns.push(bothBtn);
+  }
+  if (pendingActions.includes("accept_review")) {
+    const accBtn = el("button", { className: "secondary", type: "button", textContent: "Accept Review" });
+    accBtn.addEventListener("click", () => void acceptReview(artifactVersionId));
+    btns.push(accBtn);
+  }
+  if (pendingActions.includes("request_changes")) {
+    const chgBtn = el("button", { className: "secondary", type: "button", textContent: "Request Changes" });
+    chgBtn.addEventListener("click", () => void requestReviewChanges(artifactVersionId));
+    btns.push(chgBtn);
+  }
+  if (pendingActions.includes("approve")) {
+    const appBtn = el("button", { className: pendingActions.includes("review_and_approve") ? "secondary" : "approve", type: "button", textContent: pendingActions.includes("review_and_approve") ? "Approve Only" : "Approve Version" });
+    appBtn.addEventListener("click", () => void approveVersion(artifactVersionId));
+    btns.push(appBtn);
+  }
+  if (pendingActions.includes("reject")) {
+    const rejBtn = el("button", { className: "danger", type: "button", textContent: "Reject" });
+    rejBtn.addEventListener("click", () => void rejectVersion(artifactVersionId));
+    btns.push(rejBtn);
+  }
+  if (!readAt && itemKey) {
+    const readBtn = el("button", { className: "ghost", type: "button", textContent: "Mark Read" });
+    readBtn.addEventListener("click", () => void markRead(itemKey));
+    btns.push(readBtn);
+  }
+  return btns;
 }
 
 function renderDashboardInbox(inboxData) {
@@ -232,21 +321,8 @@ function renderDashboardInbox(inboxData) {
   }
 
   const artifactRows = items.map((item) => {
-    const actionCell = el("td");
-    const btns = [];
-    if (item.approval_state === "pending") {
-      const approveBtn = el("button", { className: "approve", type: "button", textContent: "Approve Version" });
-      approveBtn.addEventListener("click", () => void approveVersion(item.artifact_version_id));
-      btns.push(approveBtn);
-    } else {
-      btns.push(el("span", { className: "badge ok", textContent: "Done" }));
-    }
-    if (!item.readAt) {
-      const readBtn = el("button", { className: "ghost", type: "button", textContent: "Read" });
-      readBtn.addEventListener("click", () => void markRead(item.itemKey));
-      btns.push(readBtn);
-    }
-    actionCell.appendChild(el("div", { className: "actions-row" }, btns));
+    const btns = buildInboxArtifactButtons(item.artifact_version_id, item.pendingActions ?? [], item.readAt, item.itemKey);
+    const actionCell = el("td", {}, [el("div", { className: "actions-row" }, btns)]);
 
     const aiText = item.latest_ai_recommendation
       ? `${item.ai_review_state} (${item.latest_ai_recommendation})`
@@ -348,6 +424,14 @@ async function loadIssueDetail(id) {
         className: `badge ${latestArt?.approvalState === "approved" ? "ok" : "warn"}`,
         textContent: `Approval: ${latestArt ? latestArt.approvalState : "none"}`,
       }),
+      d.taskMeta?.stageLabel
+        ? el("span", { className: "badge", textContent: `Stage: ${d.taskMeta.stageLabel}` })
+        : null,
+      el("span", { className: "badge", textContent: `Paperclip Assignee: ${d.paperclipAssignee ?? "Unassigned"}` }),
+      el("span", { className: "badge", textContent: `Runner: ${d.currentRunner ?? "None"}` }),
+      d.latestHandoff?.toParticipant
+        ? el("span", { className: "badge info", textContent: `Handoff -> ${d.latestHandoff.toParticipant}` })
+        : null,
       d.taskMeta?.nextAction
         ? el("span", { className: "badge info", textContent: `Next: ${d.taskMeta.nextAction}` })
         : null,
@@ -395,7 +479,9 @@ async function loadIssueDetail(id) {
         el("td", {}, [el("code", { textContent: s.sessionId })]),
         el("td", { textContent: `${s.toolType || s.toolId} / ${s.agentId} (${s.role})` }),
         el("td", {}, [el("span", { className: "badge", textContent: s.statusSource ?? "manual_registration" })]),
-        el("td", { textContent: `${s.workdir || "-"}${s.deviceId ? ` @ ${s.deviceId}` : ""}` }),
+        el("td", {
+          textContent: `${s.workdir || "-"}${s.deviceId ? ` @ ${s.deviceId}` : ""}${s.deliverableLocation ? ` | Deliverable: ${s.deliverableLocation}` : ""}`,
+        }),
         el("td", {}, [el("span", { className: `badge ${s.authState === "active" ? "ok" : "warn"}`, textContent: s.authState })]),
         linkCell,
       ]);
@@ -589,7 +675,9 @@ function renderAgentsView(agentsData) {
       ]),
       el("td", { textContent: a.role }),
       el("td", { textContent: a.issueIdentifier ? `${a.issueIdentifier}: ${a.issueTitle}` : a.issueId }),
-      el("td", { textContent: `${a.workdir || "-"}${a.deviceId ? ` (${a.deviceId})` : ""}` }),
+      el("td", {
+        textContent: `${a.workdir || "-"}${a.deviceId ? ` (${a.deviceId})` : ""}${a.deliverableLocation ? ` | ${a.deliverableLocation}` : ""}`,
+      }),
       el("td", {}, [el("span", { className: `badge ${a.statusSource === "agent_reported" ? "ok" : "warn"}`, textContent: a.statusSource })]),
       el("td", {}, [el("span", { className: `badge ${a.authState === "active" ? "ok" : "warn"}`, textContent: a.authState })]),
       el("td", { textContent: a.latestRun ? `${a.latestRun.effectiveRunState} (seq ${a.latestRun.highestProducerSeq})` : "-" }),
@@ -622,7 +710,7 @@ function renderFullInboxView(inboxData) {
   let list = inboxData?.notifications ?? [];
 
   if (filter === "unread") list = list.filter((n) => !n.readAt);
-  else if (filter === "waiting") list = list.filter((n) => n.kind === "waiting_review" || n.kind === "waiting_decision");
+  else if (filter === "waiting") list = list.filter((n) => n.kind.startsWith("waiting"));
   else if (filter === "completed") list = list.filter((n) => n.kind === "run_completed");
   else if (filter === "alert") list = list.filter((n) => n.kind === "blocked_or_error" || n.kind === "stale_run");
 
@@ -632,20 +720,11 @@ function renderFullInboxView(inboxData) {
   }
 
   const rows = list.map((n) => {
-    const btns = [];
-    if (n.artifactVersionId && n.approvalState === "pending") {
-      const appBtn = el("button", { className: "approve", type: "button", textContent: "Approve Version" });
-      appBtn.addEventListener("click", () => void approveVersion(n.artifactVersionId));
-      btns.push(appBtn);
-      const chgBtn = el("button", { className: "secondary", type: "button", textContent: "Request Changes" });
-      chgBtn.addEventListener("click", () => void requestReviewChanges(n.artifactVersionId));
-      btns.push(chgBtn);
-    }
-    if (!n.readAt) {
-      const rBtn = el("button", { className: "ghost", type: "button", textContent: "Mark Read" });
-      rBtn.addEventListener("click", () => void markRead(n.itemKey));
-      btns.push(rBtn);
-    }
+    const btns = n.artifactVersionId
+      ? buildInboxArtifactButtons(n.artifactVersionId, n.pendingActions ?? [], n.readAt, n.itemKey)
+      : !n.readAt
+        ? buildInboxArtifactButtons(null, [], n.readAt, n.itemKey)
+        : [];
     return el("tr", {}, [
       el("td", {}, [
         !n.readAt ? el("span", { className: "unread-dot" }) : null,
@@ -710,39 +789,53 @@ function renderTimelineView(tlData) {
   );
 }
 
-async function refreshAll(cachedHealth = null, cachedOwner = null) {
-  const issueFilter = document.getElementById("tl-issue-filter")?.value || "";
-  const [healthRes, meRes, wbRes, inboxRes, agentsRes, tlRes] = await Promise.all([
-    cachedHealth ? Promise.resolve({ json: cachedHealth }) : api("/v1/health", { skipOwnerAuth: true }),
-    cachedOwner ? Promise.resolve({ ok: true, json: { owner: cachedOwner } }) : api("/v1/owner/me"),
-    api("/v1/workbench"),
-    api("/v1/inbox"),
-    api("/v1/agents"),
-    api(issueFilter ? `/v1/timeline?issueId=${encodeURIComponent(issueFilter)}` : "/v1/timeline"),
-  ]);
+async function refreshAll(cachedHealth = null, cachedOwnerArg = null) {
+  if (refreshInFlight) return;
+  refreshInFlight = true;
+  try {
+    const issueFilter = document.getElementById("tl-issue-filter")?.value || "";
+    const [healthRes, meRes, wbRes, inboxRes, agentsRes, tlRes] = await Promise.all([
+      cachedHealth ? Promise.resolve({ ok: true, json: cachedHealth }) : api("/v1/health", { skipOwnerAuth: true }),
+      cachedOwnerArg ? Promise.resolve({ ok: true, json: { owner: cachedOwnerArg } }) : api("/v1/owner/me"),
+      api("/v1/workbench"),
+      api("/v1/inbox"),
+      api("/v1/agents"),
+      api(issueFilter ? `/v1/timeline?issueId=${encodeURIComponent(issueFilter)}` : "/v1/timeline"),
+    ]);
 
-  if (!meRes.ok) {
-    await checkAuthAndRender();
-    return;
-  }
+    if (!meRes.ok && meRes.status === 401) {
+      await checkAuthAndRender();
+      return;
+    }
+    if (!meRes.ok || !wbRes.ok || !inboxRes.ok || !agentsRes.ok || !tlRes.ok) {
+      const failed = [meRes, wbRes, inboxRes, agentsRes, tlRes].find((r) => !r.ok);
+      setSyncStatus(`Data may be stale — refresh failed (${failed?.status ?? "err"}: ${failed?.json?.error ?? "request_failed"})`, true);
+      return;
+    }
 
-  cachedWorkbench = wbRes.json;
-  cachedInbox = inboxRes.json;
-  cachedAgents = agentsRes.json;
-  cachedTimeline = tlRes.json;
-  cachedOwner = meRes.json.owner ?? null;
+    cachedWorkbench = wbRes.json;
+    cachedInbox = inboxRes.json;
+    cachedAgents = agentsRes.json;
+    cachedTimeline = tlRes.json;
+    cachedOwner = meRes.json.owner ?? null;
 
-  renderBadges({ health: healthRes.json, workbench: cachedWorkbench, owner: meRes.json.owner });
-  renderKpis(cachedWorkbench, cachedAgents, cachedInbox);
-  renderDashboardIssues(cachedWorkbench.tasks ?? []);
-  renderDashboardInbox(cachedInbox);
-  populateSelectOptions(cachedWorkbench);
-  renderAgentsView(cachedAgents);
-  renderFullInboxView(cachedInbox);
-  renderTimelineView(cachedTimeline);
+    renderBadges({ health: healthRes.json, workbench: cachedWorkbench, owner: meRes.json.owner });
+    renderKpis(cachedWorkbench, cachedAgents, cachedInbox);
+    renderDashboardIssues(cachedWorkbench.tasks ?? []);
+    renderDashboardInbox(cachedInbox);
+    populateSelectOptions(cachedWorkbench);
+    renderAgentsView(cachedAgents);
+    renderFullInboxView(cachedInbox);
+    renderTimelineView(cachedTimeline);
+    setSyncStatus(`Synced ${new Date().toLocaleTimeString()}`, false);
 
-  if (selectedIssueId) {
-    await loadIssueDetail(selectedIssueId);
+    if (selectedIssueId) {
+      await loadIssueDetail(selectedIssueId);
+    }
+  } catch (err) {
+    setSyncStatus(`Data may be stale — refresh failed (${err instanceof Error ? err.message : String(err)})`, true);
+  } finally {
+    refreshInFlight = false;
   }
 }
 
@@ -752,6 +845,7 @@ async function checkAuthAndRender() {
   const grid = document.getElementById("workspace-grid");
 
   if (!ownerSessionToken) {
+    stopInboxPolling();
     clearSensitiveDom();
     loginCard.classList.remove("hidden");
     grid.classList.add("hidden");
@@ -761,6 +855,7 @@ async function checkAuthAndRender() {
 
   const meRes = await api("/v1/owner/me");
   if (!meRes.ok || !meRes.json?.authenticated) {
+    stopInboxPolling();
     ownerSessionToken = null;
     clearSensitiveDom();
     loginCard.classList.remove("hidden");
@@ -772,6 +867,7 @@ async function checkAuthAndRender() {
   loginCard.classList.add("hidden");
   grid.classList.remove("hidden");
   await refreshAll(healthRes.json, meRes.json.owner);
+  startInboxPolling();
 }
 
 async function approveVersion(versionId) {
@@ -783,6 +879,52 @@ async function approveVersion(versionId) {
       occurredAt: new Date().toISOString(),
       decision: "approved",
       comment: "Approved via WorkHub UI",
+      explicitConfirmation: true,
+    }),
+  });
+  await refreshAll();
+}
+
+async function rejectVersion(versionId) {
+  await api(`/v1/artifact-versions/${encodeURIComponent(versionId)}/approvals`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      eventId: `evt_ui_rej_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      occurredAt: new Date().toISOString(),
+      decision: "rejected",
+      comment: "Rejected via WorkHub UI",
+      explicitConfirmation: true,
+    }),
+  });
+  await refreshAll();
+}
+
+async function acceptReview(versionId) {
+  await api(`/v1/artifact-versions/${encodeURIComponent(versionId)}/reviews`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      eventId: `evt_ui_rev_${Date.now()}_${Math.random().toString(16).slice(2, 6)}`,
+      occurredAt: new Date().toISOString(),
+      decision: "accepted",
+      comment: "Review accepted via WorkHub UI",
+    }),
+  });
+  await refreshAll();
+}
+
+async function reviewAndApproveVersion(versionId) {
+  const stamp = `${Date.now()}_${Math.random().toString(16).slice(2, 6)}`;
+  await api(`/v1/artifact-versions/${encodeURIComponent(versionId)}/review-and-approve`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      reviewEventId: `evt_ui_rev_${stamp}`,
+      approvalEventId: `evt_ui_app_${stamp}`,
+      occurredAt: new Date().toISOString(),
+      reviewComment: "Review accepted via WorkHub UI",
+      approvalComment: "Approved via WorkHub UI",
       explicitConfirmation: true,
     }),
   });
@@ -833,12 +975,29 @@ async function revokeSession(sessionId) {
 }
 
 async function submitTaskHumanEvent(eventType) {
-  if (!selectedIssueId) return;
+  const fb = document.getElementById("prog-feedback");
+  if (!selectedIssueId) {
+    if (fb) {
+      fb.className = "error-text";
+      fb.textContent = "Select a task first before saving progress or handoff.";
+    }
+    return;
+  }
   const summaryEl = document.getElementById("prog-summary");
   const noteEl = document.getElementById("prog-note");
   const summary = summaryEl.value.trim();
   const note = noteEl.value.trim();
-  if (!summary) return;
+  if (!summary) {
+    if (fb) {
+      fb.className = "error-text";
+      fb.textContent = "Summary is required.";
+    }
+    return;
+  }
+  if (fb) {
+    fb.className = "muted";
+    fb.textContent = "Saving...";
+  }
   const payload =
     eventType === "human.task.handoff_recorded"
       ? {
@@ -847,7 +1006,7 @@ async function submitTaskHumanEvent(eventType) {
           summary,
         }
       : { summary, ...(note ? { statusNote: note } : {}) };
-  await api(`/v1/issues/${encodeURIComponent(selectedIssueId)}/human-events`, {
+  const res = await api(`/v1/issues/${encodeURIComponent(selectedIssueId)}/human-events`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
@@ -857,8 +1016,20 @@ async function submitTaskHumanEvent(eventType) {
       payload,
     }),
   });
+  if (!res.ok) {
+    // P2-C: Preserve user inputs on write failure and display explicit error for retry.
+    if (fb) {
+      fb.className = "error-text";
+      fb.textContent = `Save failed (${res.status}): ${res.json?.error ?? "request_failed"}. Draft preserved; retry when ready.`;
+    }
+    return;
+  }
   summaryEl.value = "";
   noteEl.value = "";
+  if (fb) {
+    fb.className = "ok-text";
+    fb.textContent = eventType === "human.task.handoff_recorded" ? "Handoff recorded." : "Progress recorded.";
+  }
   await refreshAll();
 }
 
@@ -948,6 +1119,12 @@ document.getElementById("login-form").addEventListener("submit", async (e) => {
 });
 
 document.getElementById("refresh-btn").addEventListener("click", () => void refreshAll());
+document.getElementById("inbox-refresh-btn").addEventListener("click", () => void refreshAll());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && ownerSessionToken) {
+    void refreshAll();
+  }
+});
 document.getElementById("dash-mark-read-btn").addEventListener("click", () => void markAllRead());
 document.getElementById("inbox-mark-all-btn").addEventListener("click", () => void markAllRead());
 document.getElementById("inbox-filter").addEventListener("change", () => {

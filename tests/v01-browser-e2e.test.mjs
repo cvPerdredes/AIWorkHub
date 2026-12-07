@@ -59,12 +59,13 @@ try {
   const pageErrors = [];
   const loginSetCookies = [];
   let browserOwnerToken = null;
+  let expectSimulatedError = false;
   page.on("console", (m) => {
-    if (m.type() === "error") consoleErrors.push(m.text());
+    if (m.type() === "error" && !expectSimulatedError) consoleErrors.push(m.text());
   });
   page.on("pageerror", (e) => pageErrors.push(String(e)));
   page.on("response", async (r) => {
-    if (r.status() >= 400 && !r.url().endsWith("/v1/owner/me")) {
+    if (r.status() >= 400 && !r.url().endsWith("/v1/owner/me") && !expectSimulatedError) {
       let bodyText = "";
       try {
         bodyText = await r.text();
@@ -360,25 +361,54 @@ try {
   assert.equal(domSecurity.sessionStorageCount, 0);
   assert.equal(domSecurity.docCookie, "");
 
-  // Capture Inbox view screenshot before approval
+  // Capture Inbox view screenshot before approval + verify P2-A refresh & stale warning without clearing DOM
   await page.locator('#nav-tabs button[data-view="inbox"]').click();
   await page.locator("#full-inbox-wrap").getByText("run_completed").first().waitFor();
+  await page.locator("#inbox-refresh-btn").waitFor();
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-inbox-approval.png"), fullPage: true });
+
+  expectSimulatedError = true;
+  await page.route("**/v1/inbox", (route) =>
+    route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "simulated_inbox_503" }) })
+  );
+  await page.locator("#inbox-refresh-btn").click();
+  await page.locator("#inbox-sync-status").getByText("Data may be stale").waitFor();
+  assert.equal(await page.locator("#full-inbox-wrap").getByText("run_completed").first().isVisible(), true);
+  await page.unroute("**/v1/inbox");
+  expectSimulatedError = false;
+  await page.locator("#inbox-refresh-btn").click();
+  await page.locator("#inbox-sync-status").getByText("Synced").waitFor();
 
   // Capture Agents & Tools screenshot showing agent_reported provenance
   await page.locator('#nav-tabs button[data-view="agents"]').click();
   await page.locator("#agents-table-wrap").getByText("agent_reported").first().waitFor();
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-agents-tools.png"), fullPage: true });
 
-  // Step 7 & 8: Back on Dashboard -> Log Handoff & Approve Version -> Verify Trace timeline + Dashboard screenshot
+  // Step 7 & 8: Back on Dashboard -> test P2-C failure draft preservation -> retry Handoff (P2-B) -> Accept & Approve closure (RC-02)
   await page.locator('#nav-tabs button[data-view="dashboard"]').click();
   await page.locator("#prog-summary").fill("Verified Antigravity synthesis and handing off final polish");
   await page.locator("#prog-note").fill("owner_v01c_e2e");
+
+  expectSimulatedError = true;
+  await page.route("**/v1/issues/*/human-events", (route) =>
+    route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "simulated_save_503" }) })
+  );
+  await page.locator("#handoff-submit").click();
+  await page.locator("#prog-feedback").getByText("Save failed (503)").waitFor();
+  assert.equal(await page.locator("#prog-summary").inputValue(), "Verified Antigravity synthesis and handing off final polish");
+  assert.equal(await page.locator("#prog-note").inputValue(), "owner_v01c_e2e");
+  await page.unroute("**/v1/issues/*/human-events");
+  expectSimulatedError = false;
+
   await page.locator("#handoff-submit").click();
   await page.locator("#issue-detail-body").getByText("human.task.handoff_recorded").waitFor();
+  await page.locator("#issues-list").getByText("Handoff -> owner_v01c_e2e").first().waitFor();
 
+  assert.equal(await page.locator("#inbox-list button.approve").first().innerText(), "Accept & Approve");
   await page.locator("#inbox-list button.approve").first().click();
+  await page.locator("#issue-detail-body").getByText("human.review.recorded").waitFor();
   await page.locator("#issue-detail-body").getByText("human.approval.recorded").waitFor();
+  assert.equal(await page.locator("#inbox-list").getByText(xssArtId).count(), 0);
   await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "v01-dashboard.png"), fullPage: true });
 
   // Dual-UI Paperclip origin credential isolation verification in SAME browser context

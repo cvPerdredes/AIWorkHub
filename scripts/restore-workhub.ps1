@@ -7,27 +7,30 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-if (-not (Test-Path $BundlePath)) {
+if (-not (Test-Path -LiteralPath $BundlePath)) {
     throw "Bundle file not found: $BundlePath"
 }
+$resolvedBundle = (Resolve-Path -LiteralPath $BundlePath).Path
 
-$password = if ($PasswordFile) { (Get-Content $PasswordFile -Raw).Trim() } else { $env:WORKHUB_OWNER_PASSWORD }
+$password = if ($PasswordFile) { (Get-Content -LiteralPath $PasswordFile -Raw -Encoding UTF8).Trim() } else { $env:WORKHUB_OWNER_PASSWORD }
 if (-not ($Username -and $password)) {
     throw "Set WORKHUB_OWNER_USERNAME and WORKHUB_OWNER_PASSWORD (or pass -Username and -PasswordFile)."
 }
 
-$loginBody = @{ username = $Username; password = $password } | ConvertTo-Json -Compress
-$loginRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/owner/login" -ContentType "application/json" -Body $loginBody
+# P2-E: Encode JSON as raw UTF-8 bytes so Windows PowerShell 5.1 & PowerShell 7 both preserve Chinese/Unicode payloads.
+$loginJson = @{ username = $Username; password = $password } | ConvertTo-Json -Compress
+$loginBytes = [System.Text.Encoding]::UTF8.GetBytes($loginJson)
+$loginRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/owner/login" -ContentType "application/json; charset=utf-8" -Body $loginBytes
 $headers = @{ Authorization = "Bearer $($loginRes.sessionToken)" }
 
 try {
-    $rawBundle = Get-Content -Path $BundlePath -Raw -Encoding utf8
-    $valRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/traces/restore/validate" -Headers $headers -ContentType "application/json" -Body $rawBundle
+    $bundleBytes = [System.IO.File]::ReadAllBytes($resolvedBundle)
+    $valRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/traces/restore/validate" -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bundleBytes
     Write-Output "Preflight Validation: $($valRes | ConvertTo-Json -Compress)"
     if ($ValidateOnly) {
         return
     }
-    $appRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/traces/restore/apply" -Headers $headers -ContentType "application/json" -Body $rawBundle
+    $appRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/traces/restore/apply" -Headers $headers -ContentType "application/json; charset=utf-8" -Body $bundleBytes
     Write-Output "Restore Result: $($appRes | ConvertTo-Json -Compress)"
     Write-Output "IMPORTANT: Restored non-revoked external sessions are in 'needs_reauthorization' state. Reauthorize them in Agents & Tools UI or via POST /v1/sessions/:id/reauthorize before resuming external reporting."
 } finally {

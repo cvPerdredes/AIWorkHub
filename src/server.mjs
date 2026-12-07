@@ -620,6 +620,27 @@ export function createWorkHubServer(options = {}) {
         return;
       }
 
+      const reviewAndApproveMatch = pathname.match(/^\/v1\/artifact-versions\/([^/]+)\/review-and-approve$/);
+      if (method === "POST" && reviewAndApproveMatch) {
+        const versionId = decodeURIComponent(reviewAndApproveMatch[1]);
+        const body = await readJsonBody(req, MAX_BODY_BYTES);
+        const result = service.recordHumanReviewAndApprove({
+          versionId,
+          ownerActorId: ownerAuth.ownerId,
+          body,
+          nowIso,
+        });
+        sendJson(res, result.status, result.ok ? result.data : { error: result.error, details: result.details });
+        writeSafeLog({
+          method,
+          path: pathname,
+          status: result.status,
+          outcome: result.ok ? "human_review_and_approve_recorded" : result.error,
+          principalId: ownerAuth.ownerId,
+        });
+        return;
+      }
+
       if (method === "GET" && pathname === "/v1/workbench") {
         const wb = await service.getWorkbench({ nowMs, nowIso });
         sendJson(res, 200, { ...wb, ownerId: ownerAuth.ownerId });
@@ -880,7 +901,12 @@ if (
   process.argv[1] &&
   path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()
 ) {
+  let instanceId = process.env.WORKHUB_INSTANCE_ID || "default";
+  const idx = process.argv.indexOf("--instance-id");
+  if (idx !== -1 && process.argv[idx + 1]) {
+    instanceId = process.argv[idx + 1];
+  }
   const srv = createWorkHubServer();
   const info = await srv.start();
-  console.log(`WorkHub Extension Service listening on ${info.url} (managedMode=disabled, auth=owner_required)`);
+  console.log(`WorkHub Extension Service [${instanceId}] listening on ${info.url} (managedMode=disabled, auth=owner_required)`);
 }

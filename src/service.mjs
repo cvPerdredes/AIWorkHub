@@ -18,6 +18,109 @@ export function eventCompositeKey(companyId, eventId) {
   return `${companyId}\0${eventId}`;
 }
 
+export function normalizeTaskSnapshotBusinessFacts(row) {
+  if (!row || typeof row !== "object") return null;
+  let ctx = {};
+  if (typeof row.task_context_json === "string") {
+    try {
+      ctx = JSON.parse(row.task_context_json);
+    } catch {
+      ctx = {};
+    }
+  } else if (row.task_context_json && typeof row.task_context_json === "object") {
+    ctx = row.task_context_json;
+  }
+  return {
+    issue_id: row.issue_id,
+    company_id: row.company_id,
+    project_id: row.project_id ?? "unassigned",
+    identifier: row.identifier ?? null,
+    title: row.title ?? "",
+    status: row.status ?? "todo",
+    assignee_user_id: row.assignee_user_id ?? null,
+    taskContextBusiness: {
+      goal: typeof ctx.goal === "string" ? ctx.goal : "",
+      acceptanceCriteria: Array.isArray(ctx.acceptanceCriteria) ? ctx.acceptanceCriteria : [],
+    },
+  };
+}
+
+function parseLatestHandoff(canonicalJson) {
+  if (!canonicalJson) return null;
+  try {
+    const evt = JSON.parse(canonicalJson);
+    const p = evt?.payload ?? {};
+    return {
+      fromParticipant: p.fromParticipant ?? evt?.actor?.principalId ?? null,
+      toParticipant: p.toParticipant ?? p.toActorId ?? null,
+      summary: p.summary ?? p.reason ?? null,
+      nextAction: p.nextAction ?? null,
+      occurredAt: evt.occurredAt ?? evt.recordedAt ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildCanonicalHumanDecisionEvent({
+  art,
+  ownerActorId,
+  eventId,
+  kind,
+  decision,
+  comment,
+  occurredAt,
+  nowIso,
+  serverSeq,
+}) {
+  const eventScope = kind === "review" ? "review" : "approval";
+  const eventType = kind === "review" ? "human.review.recorded" : "human.approval.recorded";
+  const snap = art._taskContext ?? { goal: art.label, acceptanceCriteria: [art.label], role: "human_owner", snapshotAt: nowIso };
+  const taskContext = { ...snap, role: "human_owner" };
+  return {
+    schemaVersion: "0.2.1",
+    eventId,
+    serverSeq,
+    eventScope,
+    eventType,
+    occurredAt,
+    recordedAt: nowIso,
+    companyId: art.company_id,
+    projectId: art.project_id,
+    issueId: art.issue_id,
+    executionMode: "human_manual",
+    taskContext,
+    source: {
+      toolId: "paperclip-board",
+      agentId: ownerActorId,
+      sessionRef: `owner://${ownerActorId}`,
+      sourceKind: "human_board",
+      toolVersion: "0.3.1",
+      toolVersionBasis: "server_observed",
+      modelId: "none",
+      modelVersion: "none",
+      modelVersionBasis: "unknown",
+    },
+    actor: {
+      principalId: ownerActorId,
+      principalType: "human",
+      assignedRole: "human_owner",
+    },
+    artifactVersion: {
+      artifactVersionId: art.artifact_version_id,
+      label: art.label,
+      ...(art.sha256 ? { sha256: art.sha256 } : {}),
+      digestBasis: art.digest_basis,
+      ...(art.media_type ? { mediaType: art.media_type } : {}),
+    },
+    payload: {
+      artifactVersionId: art.artifact_version_id,
+      decision,
+      ...(typeof comment === "string" && comment.length > 0 ? { comment } : {}),
+    },
+  };
+}
+
 function computeEffectiveRunState(runRow, nowMs, staleTtlMs) {
   if (runRow.is_terminal === 1) {
     return runRow.run_state;
@@ -1108,11 +1211,26 @@ export class WorkHubService {
           agentId: session.agent_id,
           sessionRef: session.session_ref,
           sourceKind: "external",
-          toolVersion: "0.1-mock",
-          toolVersionBasis: "agent_reported",
-          modelId: "unknown",
-          modelVersion: "unknown",
-          modelVersionBasis: "unknown",
+          toolVersion:
+            typeof body.sourceMetadata?.toolVersion === "string" && body.sourceMetadata.toolVersion.trim()
+              ? body.sourceMetadata.toolVersion.trim()
+              : "unknown",
+          toolVersionBasis:
+            typeof body.sourceMetadata?.toolVersion === "string" && body.sourceMetadata.toolVersion.trim()
+              ? "agent_reported"
+              : "unknown",
+          modelId:
+            typeof body.sourceMetadata?.modelId === "string" && body.sourceMetadata.modelId.trim()
+              ? body.sourceMetadata.modelId.trim()
+              : "unknown",
+          modelVersion:
+            typeof body.sourceMetadata?.modelVersion === "string" && body.sourceMetadata.modelVersion.trim()
+              ? body.sourceMetadata.modelVersion.trim()
+              : "unknown",
+          modelVersionBasis:
+            typeof body.sourceMetadata?.modelVersion === "string" && body.sourceMetadata.modelVersion.trim()
+              ? "agent_reported"
+              : "unknown",
         },
         actor: {
           principalId: session.principal_id,
@@ -1476,55 +1594,20 @@ export class WorkHubService {
         return { ok: false, status: 409, error: "event_id_conflict" };
       }
 
-      const snap = this.db.prepare("SELECT task_context_json FROM task_snapshots WHERE issue_id = ?").get(art.issue_id);
-      const taskContext = snap
-        ? JSON.parse(snap.task_context_json)
-        : { goal: art.label, acceptanceCriteria: [art.label], role: "human_owner", snapshotAt: nowIso };
-      taskContext.role = "human_owner";
-
+      const snapRow = this.db.prepare("SELECT task_context_json FROM task_snapshots WHERE issue_id = ?").get(art.issue_id);
+      const artWithCtx = { ...art, _taskContext: snapRow ? JSON.parse(snapRow.task_context_json) : null };
       const serverSeq = this.getNextServerSeq();
-      const canonicalEvent = {
-        schemaVersion: "0.2.1",
+      const canonicalEvent = buildCanonicalHumanDecisionEvent({
+        art: artWithCtx,
+        ownerActorId,
         eventId,
-        serverSeq,
-        eventScope,
-        eventType,
+        kind,
+        decision,
+        comment,
         occurredAt,
-        recordedAt: nowIso,
-        companyId: art.company_id,
-        projectId: art.project_id,
-        issueId: art.issue_id,
-        executionMode: "human_manual",
-        taskContext,
-        source: {
-          toolId: "paperclip-board",
-          agentId: ownerActorId,
-          sessionRef: `owner://${ownerActorId}`,
-          sourceKind: "human_board",
-          toolVersion: "0.3.1",
-          toolVersionBasis: "server_observed",
-          modelId: "none",
-          modelVersion: "none",
-          modelVersionBasis: "unknown",
-        },
-        actor: {
-          principalId: ownerActorId,
-          principalType: "human",
-          assignedRole: "human_owner",
-        },
-        artifactVersion: {
-          artifactVersionId: art.artifact_version_id,
-          label: art.label,
-          ...(art.sha256 ? { sha256: art.sha256 } : {}),
-          digestBasis: art.digest_basis,
-          ...(art.media_type ? { mediaType: art.media_type } : {}),
-        },
-        payload: {
-          artifactVersionId: art.artifact_version_id,
-          decision,
-          ...(typeof comment === "string" && comment.length > 0 ? { comment } : {}),
-        },
-      };
+        nowIso,
+        serverSeq,
+      });
 
       const check = validateCanonicalTrace(canonicalEvent);
       if (!check.ok) {
@@ -1569,6 +1652,137 @@ export class WorkHubService {
         );
 
       return { ok: true, status: 201, data: { idempotent: false, event: canonicalEvent } };
+    });
+
+    if (pendingConflict) {
+      this.recordAuditConflict({ ...pendingConflict, nowIso });
+    }
+    return txResult;
+  }
+
+  // RC-02: Explicit combined Human Review Accepted + Human Approval Approved in a single atomic transaction.
+  recordHumanReviewAndApprove({ versionId, ownerActorId, body, nowIso }) {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return { ok: false, status: 400, error: "invalid_request_body" };
+    }
+    const { reviewEventId, approvalEventId, occurredAt, reviewComment, approvalComment, comment, explicitConfirmation } = body;
+    if (explicitConfirmation !== true) {
+      return { ok: false, status: 400, error: "explicit_confirmation_required" };
+    }
+    if (typeof reviewEventId !== "string" || !reviewEventId.trim() || typeof approvalEventId !== "string" || !approvalEventId.trim()) {
+      return { ok: false, status: 400, error: "reviewEventId_and_approvalEventId_required" };
+    }
+    if (reviewEventId === approvalEventId) {
+      return { ok: false, status: 400, error: "distinct_event_ids_required" };
+    }
+    if (typeof occurredAt !== "string" || !occurredAt.trim()) {
+      return { ok: false, status: 400, error: "occurredAt_required" };
+    }
+    const revComment = typeof reviewComment === "string" ? reviewComment : comment;
+    const appComment = typeof approvalComment === "string" ? approvalComment : comment;
+
+    let pendingConflict = null;
+    const txResult = withImmediateTransaction(this.db, () => {
+      const art = this.db.prepare("SELECT * FROM artifact_versions WHERE artifact_version_id = ?").get(versionId);
+      if (!art) {
+        return { ok: false, status: 404, error: "artifact_version_not_found" };
+      }
+
+      const revHash = computeHumanDecisionIdempotencyHash({
+        principalId: ownerActorId,
+        issueId: art.issue_id,
+        eventType: "human.review.recorded",
+        occurredAt,
+        artifactVersionId: versionId,
+        decision: "accepted",
+        comment: revComment ?? null,
+      });
+      const appHash = computeHumanDecisionIdempotencyHash({
+        principalId: ownerActorId,
+        issueId: art.issue_id,
+        eventType: "human.approval.recorded",
+        occurredAt,
+        artifactVersionId: versionId,
+        decision: "approved",
+        comment: appComment ?? null,
+      });
+
+      const existingRev = this.db.prepare("SELECT * FROM trace_events WHERE company_id = ? AND event_id = ?").get(art.company_id, reviewEventId);
+      const existingApp = this.db.prepare("SELECT * FROM trace_events WHERE company_id = ? AND event_id = ?").get(art.company_id, approvalEventId);
+
+      if (existingRev && existingRev.idempotency_hash !== revHash) {
+        pendingConflict = { companyId: art.company_id, eventId: reviewEventId, sessionId: null, conflictKind: "event_id_conflict", detail: "Different review payload for same reviewEventId" };
+        return { ok: false, status: 409, error: "event_id_conflict" };
+      }
+      if (existingApp && existingApp.idempotency_hash !== appHash) {
+        pendingConflict = { companyId: art.company_id, eventId: approvalEventId, sessionId: null, conflictKind: "event_id_conflict", detail: "Different approval payload for same approvalEventId" };
+        return { ok: false, status: 409, error: "event_id_conflict" };
+      }
+      if (existingRev && existingApp) {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            idempotent: true,
+            reviewEvent: JSON.parse(existingRev.canonical_json),
+            approvalEvent: JSON.parse(existingApp.canonical_json),
+          },
+        };
+      }
+      if (existingRev || existingApp) {
+        return { ok: false, status: 409, error: "partial_combined_event_id_conflict" };
+      }
+
+      const snapRow = this.db.prepare("SELECT task_context_json FROM task_snapshots WHERE issue_id = ?").get(art.issue_id);
+      const artWithCtx = { ...art, _taskContext: snapRow ? JSON.parse(snapRow.task_context_json) : null };
+      const baseSeq = this.getNextServerSeq();
+      const reviewEvent = buildCanonicalHumanDecisionEvent({
+        art: artWithCtx,
+        ownerActorId,
+        eventId: reviewEventId,
+        kind: "review",
+        decision: "accepted",
+        comment: revComment,
+        occurredAt,
+        nowIso,
+        serverSeq: baseSeq,
+      });
+      const approvalEvent = buildCanonicalHumanDecisionEvent({
+        art: artWithCtx,
+        ownerActorId,
+        eventId: approvalEventId,
+        kind: "approval",
+        decision: "approved",
+        comment: appComment,
+        occurredAt,
+        nowIso,
+        serverSeq: baseSeq + 1,
+      });
+
+      const revCheck = validateCanonicalTrace(reviewEvent);
+      if (!revCheck.ok) {
+        return { ok: false, status: 400, error: "schema_validation_failed", details: revCheck.errors.map((e) => `${e.instancePath || "/"} ${e.message}`) };
+      }
+      const appCheck = validateCanonicalTrace(approvalEvent);
+      if (!appCheck.ok) {
+        return { ok: false, status: 400, error: "schema_validation_failed", details: appCheck.errors.map((e) => `${e.instancePath || "/"} ${e.message}`) };
+      }
+
+      this.db
+        .prepare("UPDATE artifact_versions SET human_review_state = 'accepted', latest_human_decision = 'accepted', approval_state = 'approved', latest_approval_decision = 'approved' WHERE artifact_version_id = ?")
+        .run(versionId);
+
+      const insertStmt = this.db.prepare(
+        `INSERT INTO trace_events (
+           server_seq, original_server_seq, company_id, issue_id, event_id, idempotency_hash,
+           event_scope, event_type, external_session_id, run_id, producer_seq, occurred_at,
+           recorded_at, projection_applied, run_projection_applied, domain_effect_applied, canonical_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, 1, 0, 1, ?)`
+      );
+      insertStmt.run(baseSeq, baseSeq, art.company_id, art.issue_id, reviewEventId, revHash, "review", "human.review.recorded", occurredAt, nowIso, JSON.stringify(reviewEvent));
+      insertStmt.run(baseSeq + 1, baseSeq + 1, art.company_id, art.issue_id, approvalEventId, appHash, "approval", "human.approval.recorded", occurredAt, nowIso, JSON.stringify(approvalEvent));
+
+      return { ok: true, status: 201, data: { idempotent: false, reviewEvent, approvalEvent } };
     });
 
     if (pendingConflict) {
@@ -1675,6 +1889,22 @@ export class WorkHubService {
       .prepare("SELECT * FROM task_role_bindings WHERE issue_id = ? ORDER BY created_at ASC")
       .all(issueId);
 
+    const latestHandoffRow = this.db
+      .prepare(
+        "SELECT canonical_json FROM trace_events WHERE issue_id = ? AND event_type = 'human.task.handoff_recorded' ORDER BY server_seq DESC LIMIT 1"
+      )
+      .get(issueId);
+    const latestHandoff = parseLatestHandoff(latestHandoffRow?.canonical_json);
+    const latestRun = runs[runs.length - 1] ?? null;
+    const activeSess = sessions.find((s) => s.authState === "active") ?? sessions[0] ?? null;
+    const paperclipAssignee = snap.ok ? (snap.issue.assigneeUserId ?? null) : null;
+    const currentRunner = latestRun
+      ? `${latestRun.principalId} (${latestRun.role})`
+      : activeSess
+        ? `${activeSess.toolId}/${activeSess.principalId} (${activeSess.role})`
+        : null;
+    const nextResponsible = latestHandoff?.toParticipant ?? currentRunner ?? paperclipAssignee ?? "Unassigned";
+
     return {
       ok: true,
       status: 200,
@@ -1692,6 +1922,10 @@ export class WorkHubService {
               assigneeUserId: snap.issue.assigneeUserId ?? null,
             }
           : null,
+        paperclipAssignee,
+        currentRunner,
+        latestHandoff,
+        nextResponsible,
         staleTtlSeconds: Math.round(this.staleTtlMs / 1000),
         taskMeta: taskMeta
           ? {
@@ -1993,6 +2227,19 @@ export class WorkHubService {
       )
       .all();
 
+    const handoffRows = this.db
+      .prepare(
+        "SELECT issue_id, canonical_json FROM trace_events WHERE event_type = 'human.task.handoff_recorded' ORDER BY server_seq DESC"
+      )
+      .all();
+    const latestHandoffByIssue = new Map();
+    for (const row of handoffRows) {
+      if (!latestHandoffByIssue.has(row.issue_id)) {
+        const parsedH = parseLatestHandoff(row.canonical_json);
+        if (parsedH) latestHandoffByIssue.set(row.issue_id, parsedH);
+      }
+    }
+
     const tasks = rawIssues.map((iss) => {
       const meta = metaByIssue.get(iss.id);
       const issBindings = bindings.filter((b) => b.issue_id === iss.id);
@@ -2018,8 +2265,20 @@ export class WorkHubService {
       }
       const activeRun = issRuns[0] ?? null;
       const activeSess = issSessions.find((s) => s.auth_state === "active") ?? issSessions[0] ?? null;
-      const pendingApprovalsCount = issArts.filter((a) => a.approval_state === "pending").length;
-      const pendingReviewsCount = issArts.filter((a) => a.human_review_state === "requested").length;
+      const pendingApprovalsCount = issArts.filter(
+        (a) => a.approval_state === "pending" && a.human_review_state !== "changes_requested"
+      ).length;
+      const pendingReviewsCount = issArts.filter(
+        (a) => a.human_review_state === "requested" && a.approval_state !== "rejected"
+      ).length;
+      const latestHandoff = latestHandoffByIssue.get(iss.id) ?? null;
+      const paperclipAssignee = iss.assigneeUserId ?? null;
+      const currentRunner = activeRun
+        ? `${activeRun.principalId} (${activeRun.role})`
+        : activeSess
+          ? `${activeSess.tool_id}/${activeSess.principal_id} (${activeSess.role})`
+          : null;
+      const nextResponsible = latestHandoff?.toParticipant ?? currentRunner ?? paperclipAssignee ?? "Unassigned";
 
       return {
         id: iss.id,
@@ -2030,15 +2289,25 @@ export class WorkHubService {
         identifier: iss.identifier ?? null,
         title: iss.title,
         paperclipStatus: iss.status,
-        assigneeUserId: iss.assigneeUserId ?? null,
+        assigneeUserId: paperclipAssignee,
+        paperclipAssignee,
+        currentRunner,
+        latestHandoff,
+        nextResponsible,
         category: meta?.category ?? "general",
-        stageLabel: meta?.stage_label ?? (pendingApprovalsCount > 0 ? "awaiting_human_approval" : activeRun?.effectiveRunState ?? iss.status),
-        nextAction: meta?.next_action ?? (pendingApprovalsCount > 0 ? "Review & approve pending artifact" : null),
-        currentWorker: activeRun
-          ? `${activeRun.principalId} (${activeRun.role})`
-          : activeSess
-            ? `${activeSess.tool_id}/${activeSess.principal_id} (${activeSess.role})`
-            : iss.assigneeUserId ?? "Unassigned",
+        stageLabel:
+          meta?.stage_label ??
+          (pendingApprovalsCount > 0
+            ? "awaiting_human_approval"
+            : pendingReviewsCount > 0
+              ? "awaiting_human_review"
+              : activeRun?.effectiveRunState ?? iss.status),
+        nextAction:
+          meta?.next_action ??
+          (pendingApprovalsCount > 0 || pendingReviewsCount > 0
+            ? "Complete Inbox human review / approval"
+            : latestHandoff?.nextAction ?? null),
+        currentWorker: currentRunner ?? paperclipAssignee ?? "Unassigned",
         latestAgentRun: activeRun,
         latestHumanSummary,
         pendingReviewsCount,
@@ -2110,14 +2379,28 @@ export class WorkHubService {
          FROM artifact_versions a
          JOIN external_sessions s ON s.session_id = a.session_id
          LEFT JOIN task_snapshots t ON t.issue_id = a.issue_id
-         WHERE a.human_review_state = 'requested' OR a.approval_state = 'pending'
+         WHERE (a.human_review_state = 'requested' AND a.approval_state != 'rejected')
+            OR (a.approval_state = 'pending' AND a.human_review_state != 'changes_requested')
          ORDER BY a.published_at DESC`
       )
       .all()
       .map((a) => {
+        const needsHumanReview = a.human_review_state === "requested" && a.approval_state !== "rejected";
+        const needsHumanApproval = a.approval_state === "pending" && a.human_review_state !== "changes_requested";
+        const pendingActions = [];
+        if (needsHumanReview && needsHumanApproval) {
+          pendingActions.push("review_and_approve", "accept_review", "request_changes", "approve", "reject");
+        } else if (needsHumanReview) {
+          pendingActions.push("accept_review", "request_changes");
+        } else if (needsHumanApproval) {
+          pendingActions.push("approve", "reject");
+        }
         const itemKey = `artifact:${a.artifact_version_id}`;
         return {
           ...a,
+          needsHumanReview,
+          needsHumanApproval,
+          pendingActions,
           itemKey,
           readAt: readMap.get(itemKey) ?? null,
         };
@@ -2125,9 +2408,21 @@ export class WorkHubService {
 
     const notifications = [];
     for (const a of items) {
+      let kind = "waiting_decision";
+      let summary = `${a.label} awaiting human approval`;
+      if (a.needsHumanReview && a.needsHumanApproval) {
+        kind = "waiting_review_and_approval";
+        summary = `${a.label} awaiting human review & approval`;
+      } else if (a.needsHumanReview) {
+        kind = "waiting_review";
+        summary =
+          a.approval_state === "approved"
+            ? `${a.label} awaiting human review (already approved)`
+            : `${a.label} awaiting human review`;
+      }
       notifications.push({
         itemKey: a.itemKey,
-        kind: a.human_review_state === "requested" ? "waiting_review" : "waiting_decision",
+        kind,
         issueId: a.issue_id,
         identifier: a.identifier ?? null,
         issueTitle: a.issue_title ?? null,
@@ -2137,10 +2432,13 @@ export class WorkHubService {
         latestAiRecommendation: a.latest_ai_recommendation,
         humanReviewState: a.human_review_state,
         approvalState: a.approval_state,
+        needsHumanReview: a.needsHumanReview,
+        needsHumanApproval: a.needsHumanApproval,
+        pendingActions: a.pendingActions,
         toolId: a.tool_id,
         statusSource: a.status_source ?? "manual_registration",
         occurredAt: a.published_at,
-        summary: `${a.label} awaiting human ${a.human_review_state === "requested" ? "review & approval" : "approval"}`,
+        summary,
         readAt: a.readAt,
       });
     }
@@ -2336,7 +2634,9 @@ export class WorkHubService {
       const dbMap = new Map(dbTasks.map((r) => [r.issue_id, r]));
       for (const t of bundle.taskMappings) {
         const cur = dbMap.get(t.issue_id);
-        if (!cur || canonicalStringify(cur) !== canonicalStringify(t)) {
+        const normCur = normalizeTaskSnapshotBusinessFacts(cur);
+        const normBundle = normalizeTaskSnapshotBusinessFacts(t);
+        if (!normCur || !normBundle || canonicalStringify(normCur) !== canonicalStringify(normBundle)) {
           diffs.push(`task_snapshots row ${t.issue_id} differs from target DB`);
           break;
         }

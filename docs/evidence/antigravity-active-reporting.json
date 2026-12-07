@@ -1,10 +1,10 @@
 {
-  "capturedAt": "2026-12-06T10:27:24.316Z",
+  "capturedAt": "2026-12-07T09:41:08.490Z",
   "skillPath": "skills/workhub-report/SKILL.md",
-  "taskId": "b8bfee70-9daf-4d0d-bbd3-8ccb8ee46f12",
-  "taskIdentifier": "PERAAAAAAAAAA-1",
-  "executorSessionId": "sess_2a89fdcd-9894-4c82-9627-c5a8a93a2ec6",
-  "reviewerSessionId": "sess_34634577-dfca-40d5-8522-71b65e5adb47",
+  "taskId": "cb1a8766-b048-4b1f-abc9-30a29a091e87",
+  "taskIdentifier": "PERAAAAAAAAAAAA-1",
+  "executorSessionId": "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
+  "reviewerSessionId": "sess_3f034aac-96ef-4823-91f0-42be9aa934d1",
   "statusSourceTransition": {
     "beforeCliReporting": "manual_registration",
     "afterCliReporting": "agent_reported"
@@ -19,7 +19,7 @@
         "--url",
         "http://127.0.0.1:3255",
         "--session-id",
-        "sess_2a89fdcd-9894-4c82-9627-c5a8a93a2ec6",
+        "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
         "--token-file",
         "<E2E_TMP>\\ag-exec.token",
         "--run-id",
@@ -30,7 +30,7 @@
         "started"
       ],
       "exitCode": 0,
-      "eventId": "evt_cli_c8503451-b92c-44bf-8c27-9223d5f9abfb",
+      "eventId": "evt_cli_16f0b6c1-bfb9-4bb1-b004-c582ed030ba7",
       "serverSeq": 1,
       "eventType": "external.run.started",
       "sha256": null
@@ -43,7 +43,7 @@
         "--url",
         "http://127.0.0.1:3255",
         "--session-id",
-        "sess_2a89fdcd-9894-4c82-9627-c5a8a93a2ec6",
+        "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
         "--token-file",
         "<E2E_TMP>\\ag-exec.token",
         "--run-id",
@@ -58,7 +58,7 @@
         "<E2E_TMP>\\deliverable-v1.md"
       ],
       "exitCode": 0,
-      "eventId": "evt_art_e567db3a-91f4-49c7-9adf-30d079cb3379",
+      "eventId": "evt_art_f262f1fa-c4f5-4acf-aeb9-c95f02c9bfe7",
       "serverSeq": 2,
       "eventType": "external.artifact.published",
       "sha256": "675e0dc9a20da12374209544400f4ac0f7a93b0bcd5cc763619d6179c47c1ec8"
@@ -71,7 +71,7 @@
         "--url",
         "http://127.0.0.1:3255",
         "--session-id",
-        "sess_2a89fdcd-9894-4c82-9627-c5a8a93a2ec6",
+        "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
         "--token-file",
         "<E2E_TMP>\\ag-exec.token",
         "--run-id",
@@ -86,7 +86,7 @@
         "Draft ready for Owner inspection"
       ],
       "exitCode": 0,
-      "eventId": "evt_cli_55a61a66-8a27-4934-9a6e-010ca0955a46",
+      "eventId": "evt_cli_3c194a2d-3b4d-409a-bf88-e1a1b5f5bb2a",
       "serverSeq": 3,
       "eventType": "external.review.requested",
       "sha256": "675e0dc9a20da12374209544400f4ac0f7a93b0bcd5cc763619d6179c47c1ec8"
@@ -99,7 +99,7 @@
         "--url",
         "http://127.0.0.1:3255",
         "--session-id",
-        "sess_34634577-dfca-40d5-8522-71b65e5adb47",
+        "sess_3f034aac-96ef-4823-91f0-42be9aa934d1",
         "--token-file",
         "<E2E_TMP>\\astra-rev.token",
         "--run-id",
@@ -112,7 +112,7 @@
         "Astra verified citations and formatting"
       ],
       "exitCode": 0,
-      "eventId": "evt_airev_918ab1a5-86fd-4194-a763-f3c34cd8ac91",
+      "eventId": "evt_airev_8268bf19-65ed-42c1-be1e-f467bd0b9073",
       "serverSeq": 4,
       "eventType": "ai.review.recorded",
       "sha256": "675e0dc9a20da12374209544400f4ac0f7a93b0bcd5cc763619d6179c47c1ec8"
@@ -125,7 +125,7 @@
         "--url",
         "http://127.0.0.1:3255",
         "--session-id",
-        "sess_2a89fdcd-9894-4c82-9627-c5a8a93a2ec6",
+        "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
         "--token-file",
         "<E2E_TMP>\\ag-exec.token",
         "--run-id",
@@ -138,7 +138,7 @@
         "Antigravity execution complete"
       ],
       "exitCode": 0,
-      "eventId": "evt_cli_6f34b694-511c-470e-8064-dcc430c1cebd",
+      "eventId": "evt_cli_1865b053-5be5-447e-969e-a001ac5d8603",
       "serverSeq": 5,
       "eventType": "external.run.status_reported",
       "sha256": null

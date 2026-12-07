@@ -32,6 +32,15 @@
         "mediaType": { "type": "string", "maxLength": 128 }
       }
     },
+    "sourceMetadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "toolVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "modelId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "modelVersion": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
     "payload": { "type": "object" }
   },
   "allOf": [

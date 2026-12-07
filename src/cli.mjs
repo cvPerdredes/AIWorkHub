@@ -165,11 +165,20 @@ if (cmd === "login") {
     };
   }
 
+  const sm = {};
+  const tv = args["tool-version"] ?? process.env.WORKHUB_TOOL_VERSION;
+  const mi = args["model-id"] ?? process.env.WORKHUB_MODEL_ID;
+  const mv = args["model-version"] ?? process.env.WORKHUB_MODEL_VERSION;
+  if (typeof tv === "string" && tv.trim()) sm.toolVersion = tv.trim();
+  if (typeof mi === "string" && mi.trim()) sm.modelId = mi.trim();
+  if (typeof mv === "string" && mv.trim()) sm.modelVersion = mv.trim();
+  const sourceMetadataField = Object.keys(sm).length > 0 ? { sourceMetadata: sm } : {};
+
   const out = await requestJson(
     "POST",
     `/v1/sessions/${encodeURIComponent(sessionId)}/events`,
     { authorization: `Bearer ${token}` },
-    body
+    { ...body, ...sourceMetadataField }
   );
   console.log(JSON.stringify(out, null, 2));
 } else if (cmd === "publish-artifact") {
@@ -195,6 +204,14 @@ if (cmd === "login") {
       else if (filePath.endsWith(".txt")) mediaType = "text/plain";
     }
   }
+  const smArt = {};
+  const tvArt = args["tool-version"] ?? process.env.WORKHUB_TOOL_VERSION;
+  const miArt = args["model-id"] ?? process.env.WORKHUB_MODEL_ID;
+  const mvArt = args["model-version"] ?? process.env.WORKHUB_MODEL_VERSION;
+  if (typeof tvArt === "string" && tvArt.trim()) smArt.toolVersion = tvArt.trim();
+  if (typeof miArt === "string" && miArt.trim()) smArt.modelId = miArt.trim();
+  if (typeof mvArt === "string" && mvArt.trim()) smArt.modelVersion = mvArt.trim();
+
   const out = await requestJson(
     "POST",
     `/v1/sessions/${encodeURIComponent(sessionId)}/events`,
@@ -205,6 +222,7 @@ if (cmd === "login") {
       producerSeq: seq,
       occurredAt: args["occurred-at"] ?? new Date().toISOString(),
       eventType: "external.artifact.published",
+      ...(Object.keys(smArt).length > 0 ? { sourceMetadata: smArt } : {}),
       artifactMetadata: {
         ...(args["artifact-version"] ? { artifactVersionId: args["artifact-version"] } : {}),
         label,
@@ -227,6 +245,14 @@ if (cmd === "login") {
     );
     process.exit(2);
   }
+  const smRev = {};
+  const tvRev = args["tool-version"] ?? process.env.WORKHUB_TOOL_VERSION;
+  const miRev = args["model-id"] ?? process.env.WORKHUB_MODEL_ID;
+  const mvRev = args["model-version"] ?? process.env.WORKHUB_MODEL_VERSION;
+  if (typeof tvRev === "string" && tvRev.trim()) smRev.toolVersion = tvRev.trim();
+  if (typeof miRev === "string" && miRev.trim()) smRev.modelId = miRev.trim();
+  if (typeof mvRev === "string" && mvRev.trim()) smRev.modelVersion = mvRev.trim();
+
   const out = await requestJson(
     "POST",
     `/v1/sessions/${encodeURIComponent(sessionId)}/events`,
@@ -237,6 +263,7 @@ if (cmd === "login") {
       ...(args.seq !== undefined ? { producerSeq: Number(args.seq) } : {}),
       occurredAt: args["occurred-at"] ?? new Date().toISOString(),
       eventType: "ai.review.recorded",
+      ...(Object.keys(smRev).length > 0 ? { sourceMetadata: smRev } : {}),
       payload: { artifactVersionId, recommendation, summary },
     }
   );
@@ -252,7 +279,7 @@ if (cmd === "login") {
   const eventType = cmd === "handoff" ? "human.task.handoff_recorded" : "human.task.progress_recorded";
   const payload =
     cmd === "handoff"
-      ? { summary, reason: summary, ...(args.to ? { toActorId: args.to } : {}) }
+      ? { fromParticipant: args.from ?? "human_owner", toParticipant: args.to ?? "next-participant", summary }
       : { summary, ...(args["status-note"] ? { statusNote: args["status-note"] } : {}) };
   const out = await requestJson(
     "POST",

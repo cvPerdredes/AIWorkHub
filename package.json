@@ -10,6 +10,7 @@
     "test:r1": "node tests/r1-remediation.test.mjs",
     "test:r2": "node tests/r2-remediation.test.mjs",
     "test:invariants": "node tests/v01a-restore-invariants.test.mjs",
+    "test:rc2": "node tests/rc2-remediation.test.mjs",
     "test:e2e": "node tests/v01-browser-e2e.test.mjs"
   },
   "dependencies": {

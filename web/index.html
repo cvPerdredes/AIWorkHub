@@ -45,7 +45,10 @@
       <section class="card">
         <div class="card-head">
           <h2 class="card-title">Tasks At-a-Glance</h2>
-          <button type="button" id="refresh-btn" class="ghost">Refresh</button>
+          <div class="actions-row">
+            <span id="dash-sync-status" class="muted"></span>
+            <button type="button" id="refresh-btn" class="ghost">Refresh</button>
+          </div>
         </div>
         <div id="issues-list" class="muted">Loading tasks...</div>
       </section>
@@ -84,6 +87,7 @@
             <button id="handoff-submit" class="secondary" type="button">Log Handoff</button>
           </div>
         </div>
+        <div id="prog-feedback" class="muted"></div>
         <div id="export-preview" class="muted"></div>
       </section>
     </div>
@@ -278,6 +282,7 @@
         <div class="card-head">
           <h2 class="card-title">Notifications &amp; Human Decisions</h2>
           <div class="actions-row">
+            <span id="inbox-sync-status" class="muted"></span>
             <select id="inbox-filter" class="compact-select">
               <option value="all">All Notifications</option>
               <option value="unread">Unread Only</option>
@@ -285,6 +290,7 @@
               <option value="completed">Completed Runs</option>
               <option value="alert">Blocked / Failed / Stale</option>
             </select>
+            <button id="inbox-refresh-btn" class="ghost" type="button">Refresh</button>
             <button id="inbox-mark-all-btn" class="ghost" type="button">Mark All Read</button>
           </div>
         </div>

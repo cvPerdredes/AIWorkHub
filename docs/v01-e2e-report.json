@@ -1,36 +1,36 @@
 {
-  "verifiedAt": "2026-12-06T10:27:37.085Z",
+  "verifiedAt": "2026-12-07T09:41:36.329Z",
   "browser": "158.0.4370.61",
   "paperclipHeartbeatRuns": 0,
-  "createdTaskId": "b8bfee70-9daf-4d0d-bbd3-8ccb8ee46f12",
-  "agSessId": "sess_2a89fdcd-9894-4c82-9627-c5a8a93a2ec6",
-  "revSessId": "sess_34634577-dfca-40d5-8522-71b65e5adb47",
-  "exportedEventCount": 7,
+  "createdTaskId": "cb1a8766-b048-4b1f-abc9-30a29a091e87",
+  "agSessId": "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
+  "revSessId": "sess_3f034aac-96ef-4823-91f0-42be9aa934d1",
+  "exportedEventCount": 8,
   "pairedBackupFiles": [
     {
       "name": "workhub-bundle.json",
-      "bytes": 20116,
-      "sha256": "060020dd2cbb71b3f081e5c529b3d8b80dcf07d5458480acaa70e8f9bb8a3d1a"
+      "bytes": 21830,
+      "sha256": "907c19dab53119ed1cc725c3d4900900809e878fef06bbf140b39183598e880d"
     },
     {
       "name": "workhub-snapshot.sqlite",
       "bytes": 139264,
-      "sha256": "2aeab4bd39763edafbe5e97a6a26e56eb14678f0b770fee00981bf55f2f5bd18"
+      "sha256": "3e955c3d6e2468e4e658497d44c9ab4ab6071e94ee994294161cb0d2812325fe"
     },
     {
       "name": "paperclip-db.sql.gz",
-      "bytes": 130389,
-      "sha256": "bdcd2221591d229d165d590603b85861e641d3762b143f30f183fe72b6eedef9"
+      "bytes": 139103,
+      "sha256": "88a87144f6e42a3a8a110aa2f5a4f3124a1ab377aee70de77ee7a440b87c8060"
     }
   ],
   "pgRestoreCheck": {
     "ok": true,
-    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-NHKRiF\\paired-backup\\paperclip-db.sql.gz",
-    "verifiedDatabase": "paperclip_restore_check_1796552850596",
+    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-RlEtj1\\paired-backup\\paperclip-db.sql.gz",
+    "verifiedDatabase": "paperclip_restore_check_1796636478877",
     "restoredCounts": {
-      "companies": 33,
-      "projects": 30,
-      "issues": 31,
+      "companies": 40,
+      "projects": 37,
+      "issues": 42,
       "heartbeatRuns": 0
     }
   },
@@ -40,8 +40,8 @@
     "schemaErrors": [],
     "conflicts": [],
     "idempotentSkips": 0,
-    "toInsert": 7,
-    "totalLines": 7
+    "toInsert": 8,
+    "totalLines": 8
   },
   "statusSourceTransition": {
     "before": "manual_registration",
@@ -49,7 +49,7 @@
   },
   "activeReportingEvidence": "docs\\evidence\\antigravity-active-reporting.json",
   "paperclipCredentialLeaks": 0,
-  "paperclipRequestsObserved": 1187,
+  "paperclipRequestsObserved": 1003,
   "xssImgCount": 0,
   "consoleErrorsCount": 0,
   "pageErrorsCount": 0,
