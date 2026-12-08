@@ -1,0 +1,17 @@
+
+> @aiworkhub/workhub@0.1.0 test:integration
+> node tests/integration.test.mjs
+
+PASS: B2-Health-And-Paperclip-Link
+PASS: B2-Multi-Agent-Session-Registration
+PASS: B2-Forgery-CrossSession-Schema-Rejections
+PASS: B2-Concurrency-Idempotency-OutOfOrder-MultiRun-Stale
+PASS: B2-R1-R4-AI-Review-And-Version-Approval-Isolation
+PASS: B2-R2-Human-Task-Level-Trace
+PASS: B2-Session-Revocation
+PASS: B2-4-Universal-CLI-Prototype
+PASS: B2-R6-Restart-Export-Conflict-IsolatedRestore-Backup
+PASS: B2-R5-Paperclip-Scheduler-Isolation-And-Log-Hygiene
+
+ALL 10 INTEGRATION REGRESSION SUITES PASSED!
+[EXIT_CODE=0, DURATION_MS=1335]

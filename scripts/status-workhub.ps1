@@ -7,6 +7,8 @@ param(
     [string]$PaperclipDataDir = ""
 )
 
+. (Join-Path $PSScriptRoot "instance-lifecycle.ps1")
+
 $baseDir = Split-Path -Parent $PSScriptRoot
 if (-not $DbPath) { $DbPath = Join-Path $baseDir "data\workhub.sqlite" }
 if (-not $PaperclipDataDir) { $PaperclipDataDir = Join-Path $baseDir "data\paperclip-home" }
@@ -21,18 +23,34 @@ $ports = @(Get-NetTCPConnection -LocalPort $WorkHubPort, $PaperclipPort, $PgPort
 
 $whMetaPath = Join-Path (Split-Path -Parent $DbPath) "workhub-instance-$InstanceId.json"
 $pcMetaPath = Join-Path $PaperclipDataDir "paperclip-instance.json"
-$whMeta = if (Test-Path -LiteralPath $whMetaPath) { try { Get-Content -Raw -Encoding UTF8 -LiteralPath $whMetaPath | ConvertFrom-Json } catch { $null } } else { $null }
-$pcMeta = if (Test-Path -LiteralPath $pcMetaPath) { try { Get-Content -Raw -Encoding UTF8 -LiteralPath $pcMetaPath | ConvertFrom-Json } catch { $null } } else { $null }
+$whMeta = Read-InstanceMetadata -Path $whMetaPath
+$pcMeta = Read-InstanceMetadata -Path $pcMetaPath
+
+$whLifecycle = if ($whMeta -and $whMeta.lifecycleState) { [string]$whMeta.lifecycleState } elseif ($wh) { "RUNNING" } else { "STOPPED" }
+$pcLifecycle = if ($pcMeta -and $pcMeta.lifecycleState) { [string]$pcMeta.lifecycleState } elseif ($pc) { "RUNNING" } else { "STOPPED" }
 
 [pscustomobject]@{
     instanceId = $InstanceId
     paperclipStatus = if ($pc) { $pc.status } else { "stopped" }
+    paperclipLifecycleState = $pcLifecycle
     paperclipVersion = if ($pc) { $pc.version } else { $null }
+    paperclipLaunchToken = if ($pcMeta) { $pcMeta.launchToken } else { $null }
     workhubStatus = if ($wh) { $wh.status } else { "stopped" }
+    workhubLifecycleState = $whLifecycle
     workhubVersion = if ($wh) { $wh.version } else { $null }
+    workhubLaunchToken = if ($whMeta) { $whMeta.launchToken } else { $null }
     managedMode = if ($wh) { $wh.managedMode } else { "disabled" }
     recordedWorkHubPid = if ($whMeta) { $whMeta.workhubPid } else { $null }
     recordedPaperclipRootPid = if ($pcMeta) { $pcMeta.rootPid } else { $null }
-    usesExternalDatabaseUrl = if ($pcMeta) { $pcMeta.usesExternalDatabaseUrl } else { $false }
+    usesExternalDatabaseUrl = if ($pcMeta) { [bool]$pcMeta.usesExternalDatabaseUrl } else { $false }
+    paperclipFailureReason = if ($pcMeta -and ($pcLifecycle -in @("FAILED", "DEGRADED"))) { $pcMeta.failureReason } else { $null }
+    workhubFailureReason = if ($whMeta -and ($whLifecycle -in @("FAILED", "DEGRADED"))) { $whMeta.failureReason } else { $null }
+    remediationHint = if ($whMeta -and $whMeta.remediationHint -and ($whLifecycle -in @("FAILED", "DEGRADED"))) {
+        $whMeta.remediationHint
+    } elseif ($pcMeta -and $pcMeta.remediationHint -and ($pcLifecycle -in @("FAILED", "DEGRADED"))) {
+        $pcMeta.remediationHint
+    } else {
+        $null
+    }
     listeningPorts = @($ports)
-} | ConvertTo-Json -Depth 4
+} | ConvertTo-Json -Depth 5

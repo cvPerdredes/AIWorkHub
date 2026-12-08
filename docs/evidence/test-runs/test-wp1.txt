@@ -1,0 +1,16 @@
+
+> @aiworkhub/workhub@0.1.0 test:wp1
+> node tests/wp1-authoritative-consistency.test.mjs
+
+PASS [WP1-S1-NativeMove] Native Paperclip project move (no Sidecar refresh) -> old bundle 409, new paired backup & empty DR succeed, historical Trace preserved
+PASS [WP1-S9-ClosedLoop] Post-restore reauthorize, continue reporting, Gen-2 backup-all & Gen-2 restore-paired closed loop
+PASS [WP1-S5-BrowseOnly] Browse task details & workbench does not break strict idempotent retry
+PASS [WP1-S2-NativeTitle] Native Paperclip title change (no Sidecar visit) rejected 409 on old bundle & captured in new export
+PASS [WP1-S3-NativeStatusAssignee] Native Paperclip status/assignee change (no Sidecar visit) rejected 409 on old bundle & captured in new export
+PASS [WP1-S4-WorkHubPatch] WorkHub PATCH /v1/issues/:id keeps authoritative state and taskMeta consistent
+PASS [WP1-S6-MultiCombo] Combined native + WorkHub edits restore cleanly while historical Trace retains prior projectId
+PASS [WP1-S7-PaperclipUnreachable] Paperclip unreachable fails closed on formal backup and restore verification; readonly export clearly marked non-restorable
+PASS [WP1-S8-IllegalAndDriftReject] Cross-company, cross-task, and PG-dump-vs-bundle drift rejected with zero writes
+
+ALL 9 WP1 COMBINATORIAL SCENARIOS & 6 INVARIANTS PASSED!
+[EXIT_CODE=0, DURATION_MS=111626]

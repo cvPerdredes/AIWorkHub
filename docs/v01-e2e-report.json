@@ -1,36 +1,36 @@
 {
-  "verifiedAt": "2026-12-07T09:41:36.329Z",
+  "verifiedAt": "2026-12-08T01:35:44.876Z",
   "browser": "158.0.4370.61",
   "paperclipHeartbeatRuns": 0,
-  "createdTaskId": "cb1a8766-b048-4b1f-abc9-30a29a091e87",
-  "agSessId": "sess_28e6d4b6-12c1-4dfb-8c27-fab64e06e47f",
-  "revSessId": "sess_3f034aac-96ef-4823-91f0-42be9aa934d1",
+  "createdTaskId": "337f891b-0bf6-4c7a-85cd-51566213c6f9",
+  "agSessId": "sess_eccf5883-b075-4f46-a4de-a02be3f177bf",
+  "revSessId": "sess_dd454d05-6364-4a2e-b696-25980ec6b0ab",
   "exportedEventCount": 8,
   "pairedBackupFiles": [
     {
       "name": "workhub-bundle.json",
-      "bytes": 21830,
-      "sha256": "907c19dab53119ed1cc725c3d4900900809e878fef06bbf140b39183598e880d"
+      "bytes": 22094,
+      "sha256": "bc4240d65a2b0f23a9550d0bb7f5266badc702592db307999b822d5a62edebab"
     },
     {
       "name": "workhub-snapshot.sqlite",
       "bytes": 139264,
-      "sha256": "3e955c3d6e2468e4e658497d44c9ab4ab6071e94ee994294161cb0d2812325fe"
+      "sha256": "c70049cca6d9ed5bda8b9d6bb9e6a955678f9040a16a017d2064393374770eb9"
     },
     {
       "name": "paperclip-db.sql.gz",
-      "bytes": 139103,
-      "sha256": "88a87144f6e42a3a8a110aa2f5a4f3124a1ab377aee70de77ee7a440b87c8060"
+      "bytes": 164616,
+      "sha256": "c6c29d824c2ed1e57a2ca91f455a4feb36a1b0c9213756a8e92a056550f3eee0"
     }
   ],
   "pgRestoreCheck": {
     "ok": true,
-    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-RlEtj1\\paired-backup\\paperclip-db.sql.gz",
-    "verifiedDatabase": "paperclip_restore_check_1796636478877",
+    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-E66n0m\\paired-backup\\paperclip-db.sql.gz",
+    "verifiedDatabase": "paperclip_restore_check_1796693724881",
     "restoredCounts": {
-      "companies": 40,
-      "projects": 37,
-      "issues": 42,
+      "companies": 61,
+      "projects": 61,
+      "issues": 72,
       "heartbeatRuns": 0
     }
   },
@@ -49,7 +49,7 @@
   },
   "activeReportingEvidence": "docs\\evidence\\antigravity-active-reporting.json",
   "paperclipCredentialLeaks": 0,
-  "paperclipRequestsObserved": 1003,
+  "paperclipRequestsObserved": 1001,
   "xssImgCount": 0,
   "consoleErrorsCount": 0,
   "pageErrorsCount": 0,

@@ -1,0 +1,94 @@
+{
+  "verifiedAt": "2026-12-08T01:37:04.329Z",
+  "paperclipUrl": "http://127.0.0.1:3100",
+  "sharedPgPort": 54329,
+  "historicalRc2TimeoutRecord": {
+    "preservedFact": "RC2 first two independent suite runs timed out on cold start at ports 3115/3116; third run succeeded under npm_config_offline=true and shorter temp root. Those environmental adjustments were NOT claimed as the timeout root-cause fix; RC3 closes the root cause via STARTING/STOPPING/FAILED/DEGRADED state machine, abort cleanup, and post-timeout late-starter verification."
+  },
+  "scenarios": [
+    {
+      "id": "WP2-S1-NormalLifecycle",
+      "name": "Normal consecutive start/stop with RUNNING/STOPPED status transitions",
+      "pass": true,
+      "opsPgPort": 54330
+    },
+    {
+      "id": "WP2-S2-RepeatStop",
+      "name": "Repeated stop-workhub.ps1 exits 0 cleanly",
+      "pass": true,
+      "exitCode": 0
+    },
+    {
+      "id": "WP2-S11-RestartPersistence",
+      "name": "Stop -> restart -> task persistence verified",
+      "pass": true,
+      "tasksCount": 1
+    },
+    {
+      "id": "WP2-S6-WrapperAbnormalExit",
+      "name": "Wrapper kill orphan cleanup freed Paperclip, WorkHub & PG ports cleanly",
+      "pass": true,
+      "killedRootPid": 159864,
+      "opsPgPort": 54330
+    },
+    {
+      "id": "WP2-S7-StatusReaderSurvives",
+      "name": "Independent read-only status reader inspecting paperclip-instance.json survived all stops and kept sampling",
+      "pass": true,
+      "readerPid": 146100,
+      "samplesAfterStop": 562
+    },
+    {
+      "id": "WP2-S8-UnrelatedDataDirSurvives",
+      "name": "Unrelated process with PaperclipDataDir and WorkHubDir in CommandLine stayed alive",
+      "pass": true,
+      "unrelatedPid": 145412
+    },
+    {
+      "id": "WP2-S3-RealTimeoutCleanup",
+      "name": "Real 2s health-check timeout cleaned all processes and left 0 listeners over 8s post-return observation",
+      "pass": true,
+      "failureReason": "health_check_timeout",
+      "stoppedPids": [
+        150568,
+        159708,
+        157196,
+        154228,
+        151808,
+        159388,
+        147216,
+        152380
+      ],
+      "lateCaught": []
+    },
+    {
+      "id": "WP2-S4-DelayedChildSweep",
+      "name": "Delayed-spawning child process caught & cleaned during abort verification window",
+      "pass": true,
+      "lifecycleState": "FAILED",
+      "lateCaught": []
+    },
+    {
+      "id": "WP2-S5-PartialFailureRollback",
+      "name": "Paperclip-ready / WorkHub-failed partial startup automatically rolled back Paperclip & PG",
+      "pass": true,
+      "lifecycleState": "FAILED",
+      "rollbackOk": true
+    },
+    {
+      "id": "WP2-S9-UnownedListenerRefusal",
+      "name": "Unowned listener refused with exit 2, left alive, DEGRADED metadata retained",
+      "pass": true,
+      "stopExitCode": 2,
+      "lifecycleState": "DEGRADED"
+    },
+    {
+      "id": "WP2-S10-ExternalPgProtected",
+      "name": "External shared PostgreSQL remained alive and queryable after stopping -DatabaseUrl instance",
+      "pass": true,
+      "extDbName": "wp2_ext_pg_1796693993794",
+      "sharedPgPort": 54329
+    }
+  ],
+  "pass": true
+}

@@ -1,0 +1,7 @@
+
+> @aiworkhub/workhub@0.1.0 test:trace
+> node tests/validate-trace.mjs
+
+PASS [v0.2-candidate (Astra baseline)]: valid=4/4, invalid=8/8
+PASS [v0.2.1-revised (R1-R6)]: valid=11/11, invalid=16/16
+[EXIT_CODE=0, DURATION_MS=422]

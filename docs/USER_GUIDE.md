@@ -1,11 +1,11 @@
 # AI WorkHub V0.1 — 用户使用指南
 
-**适用版本**：AI WorkHub V0.1 RC2（Paperclip Core `v2026.1202.0` + WorkHub Sidecar Extension Service）  
+**适用版本**：AI WorkHub V0.1 RC3（Paperclip Core `v2026.1202.0` + WorkHub Sidecar Extension Service）  
 **工作模式**：External-first、Managed-compatible（Scheduler 禁用、Managed Mode 禁用）
 
 ---
 
-## 1. 启动、状态检查与安全停止
+## 1. 启动、生命周期状态检查与安全停止
 
 > 注：Paperclip 嵌入式 PostgreSQL（`initdb`）在 Windows 上要求非提权运行。日常脚本会通过非提权启动包装自动拉起 Paperclip，默认隔离数据目录位于 `workhub\data\paperclip-home`。
 
@@ -20,7 +20,7 @@ $env:WORKHUB_OWNER_PASSWORD = "请替换为强口令"
 node scripts/init-owner.mjs --username owner
 ```
 
-### 1.2 日常启动与状态查看（支持实例隔离与相对路径）
+### 1.2 日常启动、生命周期语义与状态查看
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/start-workhub.ps1
@@ -28,17 +28,33 @@ powershell -ExecutionPolicy Bypass -File scripts/status-workhub.ps1
 ```
 
 - 默认本地访问地址：**WorkHub Workbench UI** `http://127.0.0.1:3210/`；**Paperclip Native UI** `http://127.0.0.1:3100/`。
-- 如运行独立恢复实例，可传入 `-InstanceId`、`-PaperclipPort`、`-WorkHubPort`、`-DatabaseUrl` 等参数（参见 [BACKUP_AND_RESTORE.md](file:///D:/Workspace/AIWorkHub/workhub/docs/BACKUP_AND_RESTORE.md)）。
+- 实例元数据（`workhub-instance-<id>.json` 与 `paperclip-instance.json`）明确维护以下生命周期状态：
+  - `STOPPED`：实例已确认干净停止，端口已释放。
+  - `STARTING`：已登记本次唯一 `launchToken` 与根进程指纹，正在轮询健康检查并追踪派生子进程。
+  - `RUNNING`：Paperclip 与 WorkHub 健康检查均已通过。
+  - `STOPPING`：正在按叶先父后顺序回收本次归属进程并执行多轮迟到进程清扫。
+  - `FAILED`：启动超时或部分服务失败，且已确认全部归属进程清理完毕、目标端口已释放（**保留数据目录不删除**）。
+  - `DEGRADED`：停止或中止过程中发现外部未归属监听（返回退出码 `2`）或存在残留未回收进程，元数据保留并写入 `remediationHint`。
+- **部分失败自动回滚**：若 `start-workhub.ps1` 成功拉起 Paperclip，但 Owner 账号校验失败或 WorkHub 未通过健康检查，脚本将自动中止并回滚刚启动的 Paperclip 与嵌入式 PG 进程。
+- 如运行独立恢复实例或连接已有外部共享 PostgreSQL，可传入 `-InstanceId`、`-PaperclipPort`、`-WorkHubPort`、`-DatabaseUrl`、`-PaperclipTimeoutSeconds` 等参数（参见 [BACKUP_AND_RESTORE.md](file:///D:/Workspace/AIWorkHub/workhub/docs/BACKUP_AND_RESTORE.md)）。
 - 若 Paperclip 上游源码未位于默认路径 `D:\Workspace\AIWorkHub\phase0\evidence\paperclip-source-v2026.1202.0`，可通过 `$env:PAPERCLIP_SOURCE_DIR` 指定。
 
-### 1.3 安全停止服务（严格归属核验）
+### 1.3 安全停止服务（严格多因子归属核验）
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/stop-workhub.ps1
 ```
 
-停止脚本会按实例元文件（`PID + CreationDate + ExecutablePath + DataDir / WORKHUB_INSTANCE_ID` 与 `postmaster.pid`）核验进程归属并安全终止本实例的 WorkHub、Paperclip 与嵌入式 PostgreSQL：
-- **不会盲杀无关进程**。若发现端口被未归属外部进程占用，脚本将安全拒绝并输出提示（退出码 `2`），不强行终止外部进程。
+停止脚本通过共享模块 [instance-lifecycle.ps1](file:///D:/Workspace/AIWorkHub/workhub/scripts/instance-lifecycle.ps1) 执行多因子归属核验（不再单独依赖命令行包含目录字符串）：
+1. 已登记的 `rootPid` / `workhubPid` / `wrapperPid` / `ownedProcesses` 指纹（`PID + CreationDate + ExecutablePath`，防止 PID 复用）；
+2. 创建时间校验证明后的父子后代进程树；
+3. 白名单运行时进程（`cmd.exe`、`node.exe`、`tsx.exe`、`pnpm.exe`）中显式携带本次唯一 `WORKHUB_LAUNCH_TOKEN` 或 `WORKHUB_INSTANCE_ID` 的进程；
+4. 仅当未使用 `-DatabaseUrl` 时，校验 `<PaperclipDataDir>\instances\default\db\postmaster.pid` 第 1 行 PID 与第 2 行/命令行 DB 路径的 `postgres.exe`。
+
+**安全保护边界**：
+- **不误杀独立读取者与无关进程**：读取 `paperclip-instance.json` 的外部状态监控程序，以及命令行碰巧包含实例目录路径的无关进程，不会被误选或终止。
+- **不误杀外部共享 PostgreSQL**：使用 `-DatabaseUrl` 连接外部共享 PG 时，`usesExternalDatabaseUrl = true` 会跳过 `postmaster.pid` 与 `$PgPort` 检查。
+- **未归属监听安全拒绝**：若目标端口被非本实例外部进程占用，脚本写入 `DEGRADED` 元数据提示后安全拒绝并返回退出码 `2`。
 - 已停止时重复执行停止幂等返回 `0`。
 
 ---
@@ -56,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File scripts/stop-workhub.ps1
    - 审查与批准状态相互独立：待人工审查且待批准的成果版本默认提供 **Accept & Approve**（原子写入 `human.review.recorded` + `human.approval.recorded`）、**Accept Review**、**Request Changes**、**Approve Only**、**Reject** 五项精确控制；若仅做过 Approve Only，条目会继续停留在待审队列且仅保留剩余的审查操作直至收尾退出待办列表。
    - 具备独立 **Refresh** 按钮；在已登录且浏览器标签页可见时每 12 秒自动轻量轮询；若刷新失败会提示 `Data may be stale` 并保留当前视图数据。
    - **Mark Read / Mark All Read** 仅管理个人通知阅读标记，不替代业务审批准收尾。
-6. **Timeline & Backup**：查看全局与按任务过滤的 Trace v0.2.1 事件、下载全量 `.json` 备份、创建 SQLite 热备份或上传 `.json` 进行预检与空库还原。
+6. **Timeline & Backup**：查看全局与按任务过滤的 Trace v0.2.1 事件、下载全量 `.json` 导出、创建 SQLite 热备份或上传 `.json` 进行预检与空库还原；若 Paperclip 离线，全量正式导出将明确失败（需显式使用 `?readonly=1` 才能获取不可用于恢复的只读导出）。
 
 ---
 

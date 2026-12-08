@@ -6,195 +6,135 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+. (Join-Path $PSScriptRoot "instance-lifecycle.ps1")
+
 $baseDir = Split-Path -Parent $PSScriptRoot
 if (-not $DataDir) { $DataDir = Join-Path $baseDir "data\paperclip-home" }
 $resolvedDataDir = [System.IO.Path]::GetFullPath($DataDir).TrimEnd('\')
 $pidFile = Join-Path $resolvedDataDir "paperclip-server.pid"
 $metaFile = Join-Path $resolvedDataDir "paperclip-instance.json"
+$legacyPidFile = Join-Path $baseDir "data\paperclip-server.pid"
+$isDefaultDataDir = ((Join-Path $baseDir "data\paperclip-home").TrimEnd('\').ToLowerInvariant() -eq $resolvedDataDir.ToLowerInvariant())
 
-$meta = $null
-if (Test-Path -LiteralPath $metaFile) {
-    try { $meta = Get-Content -Raw -Encoding UTF8 -LiteralPath $metaFile | ConvertFrom-Json } catch {}
-}
+$meta = Read-InstanceMetadata -Path $metaFile
 
 $effInstanceId = if ($InstanceId) { $InstanceId } elseif ($meta -and $meta.instanceId) { [string]$meta.instanceId } else { "default" }
+$effLaunchToken = if ($meta -and $meta.launchToken) { [string]$meta.launchToken } else { "" }
 $effPort = if ($PSBoundParameters.ContainsKey("Port")) { $Port } elseif ($meta -and $meta.port) { [int]$meta.port } else { $Port }
 $effPgPort = if ($PSBoundParameters.ContainsKey("PgPort")) { $PgPort } elseif ($meta -and $meta.pgPort) { [int]$meta.pgPort } else { $PgPort }
 $usesExternalDb = if ($meta -and $null -ne $meta.usesExternalDatabaseUrl) { [bool]$meta.usesExternalDatabaseUrl } else { $false }
 
-$allProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-$procById = @{}
-foreach ($p in $allProcs) {
-    $procById[[int]$p.ProcessId] = $p
-}
-
-$verifiedOwnedPids = New-Object System.Collections.Generic.HashSet[int]
-
-function Test-ProcMatchesRecord($proc, $rec) {
-    if (-not $proc -or -not $rec) { return $false }
-    if ([int]$proc.ProcessId -ne [int]$rec.pid) { return $false }
-    if ($rec.creationDate -and $proc.CreationDate) {
-        $procIso = $proc.CreationDate.ToUniversalTime().ToString("o")
-        if ($procIso -ne [string]$rec.creationDate) { return $false }
-    }
-    if ($rec.executablePath -and $proc.ExecutablePath) {
-        if ($proc.ExecutablePath.ToLowerInvariant() -ne ([string]$rec.executablePath).ToLowerInvariant()) { return $false }
-    }
-    return $true
-}
-
-# 1. Verify against instance metadata (PID + CreationDate + ExecutablePath)
 if ($meta) {
-    if ($meta.rootPid -and $procById.ContainsKey([int]$meta.rootPid)) {
-        $rp = $procById[[int]$meta.rootPid]
-        $rootRec = [pscustomobject]@{ pid = $meta.rootPid; creationDate = $meta.rootCreationDate; executablePath = $meta.rootExecutablePath }
-        if (Test-ProcMatchesRecord $rp $rootRec) {
-            [void]$verifiedOwnedPids.Add([int]$rp.ProcessId)
-        }
-    }
-    foreach ($rec in @($meta.ownedProcesses)) {
-        $cp = $procById[[int]$rec.pid]
-        if (Test-ProcMatchesRecord $cp $rec) {
-            [void]$verifiedOwnedPids.Add([int]$cp.ProcessId)
-        }
-    }
+    $meta.lifecycleState = "STOPPING"
+    Write-InstanceMetadata -Path $metaFile -Data $meta
 }
 
-# 2. Match explicit WORKHUB_INSTANCE_ID or exact normalized DataDir on CommandLine (catches crashed/restarted orphans safely)
-$escBack = [regex]::Escape($resolvedDataDir)
-$escFwd = [regex]::Escape(($resolvedDataDir -replace '\\', '/'))
-$escInst = [regex]::Escape($effInstanceId)
-foreach ($p in $allProcs) {
-    if ([int]$p.ProcessId -eq $PID -or $p.Name -eq "powershell.exe" -or $p.Name -eq "pwsh.exe") { continue }
-    $cl = [string]$p.CommandLine
-    if (-not $cl) { continue }
-    $hasExactDir = ($cl -match "(?i)$escBack([\\/`"\s]|$)" -or $cl -match "(?i)$escFwd([\\/`"\s]|$)")
-    $hasExactInstMarker = ($cl -match "(?i)WORKHUB_INSTANCE_ID=$escInst([&\s`"`']|$)")
-    if ($hasExactDir -or $hasExactInstMarker) {
-        [void]$verifiedOwnedPids.Add([int]$p.ProcessId)
-    }
+$pm = Get-ProcessMap
+$eval = Get-VerifiedPaperclipOwnedPids `
+    -Meta $meta `
+    -InstanceId $effInstanceId `
+    -LaunchToken $effLaunchToken `
+    -ResolvedDataDir $resolvedDataDir `
+    -UsesExternalDb $usesExternalDb `
+    -ProcList $pm.All `
+    -ProcById $pm.ById
+
+$verifiedOwnedPids = $eval.Pids
+if ($eval.Postmaster.pgPort -and -not $PSBoundParameters.ContainsKey("PgPort") -and (-not ($meta -and $meta.pgPort))) {
+    $effPgPort = [int]$eval.Postmaster.pgPort
 }
 
-# 3. Verify embedded PG postmaster.pid ONLY when NOT using external database URL
-$pmFound = $false
-if (-not $usesExternalDb) {
-    $pmPath = Join-Path $resolvedDataDir "instances\default\db\postmaster.pid"
-    if (Test-Path -LiteralPath $pmPath) {
-        $pmFound = $true
-        $pmLines = @(Get-Content -LiteralPath $pmPath -ErrorAction SilentlyContinue)
-        if ($pmLines.Count -ge 1 -and ($pmLines[0] -match '^\s*(\d+)\s*$')) {
-            $pmPid = [int]$Matches[1]
-            $pmProc = $procById[$pmPid]
-            if ($pmProc -and $pmProc.Name -eq "postgres.exe") {
-                $expectedDbDir = (Join-Path $resolvedDataDir "instances\default\db").ToLowerInvariant()
-                $pmLine2 = if ($pmLines.Count -ge 2) { ($pmLines[1].Trim() -replace '/', '\').TrimEnd('\').ToLowerInvariant() } else { "" }
-                $pmCmd = [string]$pmProc.CommandLine
-                $pmCmdMatches = ($pmCmd -and ($pmCmd -match "(?i)$escBack" -or $pmCmd -match "(?i)$escFwd"))
-                if ($pmLine2 -eq $expectedDbDir -or $pmCmdMatches) {
-                    [void]$verifiedOwnedPids.Add($pmPid)
-                }
-            }
-        }
-        if (-not $PSBoundParameters.ContainsKey("PgPort") -and (-not ($meta -and $meta.pgPort)) -and $pmLines.Count -ge 4 -and ($pmLines[3] -match '^\s*(\d+)\s*$')) {
-            $effPgPort = [int]$Matches[1]
-        }
-    }
-}
-
-# 4. Walk descendant tree ONLY from verified owned PIDs (never blind name or port scanning)
-for ($depth = 0; $depth -lt 20; $depth++) {
-    $added = 0
-    foreach ($p in $allProcs) {
-        if ($verifiedOwnedPids.Contains([int]$p.ParentProcessId) -and -not $verifiedOwnedPids.Contains([int]$p.ProcessId)) {
-            [void]$verifiedOwnedPids.Add([int]$p.ProcessId)
-            $added += 1
-        }
-    }
-    if ($added -eq 0) { break }
-}
-
-# Fallback: if legacy pidFile matches a verified CMD/node process and wasn't matched yet
+# Bounded fallback for legacy pidFile ONLY (checks allowed runtime + pnpm/paperclip marker, never blind DataDir substring)
 if ($verifiedOwnedPids.Count -eq 0 -and (Test-Path -LiteralPath $pidFile)) {
     $rawPid = (Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($rawPid -and ($rawPid -match '^\d+$') -and $procById.ContainsKey([int]$rawPid)) {
-        $fp = $procById[[int]$rawPid]
-        if ($fp.CommandLine -and ($fp.CommandLine -match 'pnpm|paperclip|WORKHUB_INSTANCE_ID')) {
+    if ($rawPid -and ($rawPid -match '^\d+$') -and $pm.ById.ContainsKey([int]$rawPid)) {
+        $fp = $pm.ById[[int]$rawPid]
+        if ($fp.CommandLine -and $fp.CommandLine -match 'pnpm|paperclip|WORKHUB_INSTANCE_ID|WORKHUB_LAUNCH_TOKEN') {
             [void]$verifiedOwnedPids.Add([int]$fp.ProcessId)
+            Add-VerifiedDescendants -SeedPids $verifiedOwnedPids -ProcList $pm.All -ProcById $pm.ById
         }
     }
 }
 
-$stoppedList = @()
-if ($verifiedOwnedPids.Count -gt 0) {
-    # Terminate leaf processes before parents to prevent orphan reparenting races
-    $orderedPids = New-Object System.Collections.Generic.List[int]
-    $remaining = New-Object System.Collections.Generic.HashSet[int]
-    foreach ($idVal in $verifiedOwnedPids) { [void]$remaining.Add($idVal) }
-    while ($remaining.Count -gt 0) {
-        $leaves = @()
-        foreach ($cand in $remaining) {
-            $hasChildInSet = $false
-            foreach ($other in $remaining) {
-                if ($other -ne $cand -and $procById.ContainsKey($other) -and ([int]$procById[$other].ParentProcessId -eq $cand)) {
-                    $hasChildInSet = $true
-                    break
-                }
-            }
-            if (-not $hasChildInSet) { $leaves += $cand }
-        }
-        if ($leaves.Count -eq 0) { $leaves = @($remaining) }
-        foreach ($leaf in $leaves) {
-            [void]$orderedPids.Add($leaf)
-            [void]$remaining.Remove($leaf)
-        }
-    }
+$stoppedList = Stop-VerifiedPidSet -PidSet $verifiedOwnedPids -ProcById $pm.ById -Label "Paperclip [$effInstanceId]"
 
-    foreach ($tPid in $orderedPids) {
-        $tp = $procById[$tPid]
-        if ($tp) {
-            Write-Output "Stopping verified Paperclip [$effInstanceId] process PID=$tPid Name=$($tp.Name)"
-            & taskkill /PID $tPid /F 2>&1 | Out-Null
-            $stoppedList += $tPid
-        }
-    }
-}
-
-# Clean instance tracking metadata only for owned instance
-Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $metaFile -Force -ErrorAction SilentlyContinue
-$legacyPidFile = Join-Path $baseDir "data\paperclip-server.pid"
-if ((Join-Path $baseDir "data\paperclip-home").TrimEnd('\').ToLowerInvariant() -eq $resolvedDataDir.ToLowerInvariant()) {
-    Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
-}
-
-# Wait up to 10s for released sockets on target ports
-$checkPgPort = (-not $usesExternalDb) -and ($null -ne $meta -or $pmFound -or $PSBoundParameters.ContainsKey("PgPort") -or $effPort -eq 3100)
+$checkPgPort = (-not $usesExternalDb) -and ($null -ne $meta -or $eval.Postmaster.found -or $PSBoundParameters.ContainsKey("PgPort") -or $effPort -eq 3100)
 $targetPorts = if ($checkPgPort) { @($effPort, $effPgPort) } else { @($effPort) }
-$stillListening = @()
-for ($w = 0; $w -lt 20; $w++) {
-    $stillListening = @(Get-NetTCPConnection -LocalPort $targetPorts -State Listen -ErrorAction SilentlyContinue)
-    if ($stillListening.Count -eq 0) { break }
-    Start-Sleep -Milliseconds 500
+
+$reacquire = {
+    param($pmNow)
+    $ev = Get-VerifiedPaperclipOwnedPids `
+        -Meta $meta `
+        -InstanceId $effInstanceId `
+        -LaunchToken $effLaunchToken `
+        -ResolvedDataDir $resolvedDataDir `
+        -UsesExternalDb $usesExternalDb `
+        -ProcList $pmNow.All `
+        -ProcById $pmNow.ById
+    return $ev.Pids
 }
 
-if ($stillListening.Count -gt 0) {
-    $allNow = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-    $unowned = @()
-    foreach ($c in $stillListening) {
-        $lp = $allNow | Where-Object { [int]$_.ProcessId -eq [int]$c.OwningProcess } | Select-Object -First 1
-        $unowned += [pscustomobject]@{
-            port = $c.LocalPort
-            pid = $c.OwningProcess
-            name = if ($lp) { $lp.Name } else { "unknown" }
-            executablePath = if ($lp) { $lp.ExecutablePath } else { "unknown" }
+$verify = Invoke-PostStopVerification -CheckPorts $targetPorts -ReacquireOwned $reacquire -SettleRounds 10 -SettleMs 400 -Label "Paperclip [$effInstanceId]"
+
+$cleanupSummary = [pscustomobject]@{
+    stoppedPids = @($stoppedList)
+    lateStartersCaught = @($verify.lateStartersCaught)
+    remainingOwnedPids = @($verify.remainingOwnedPids)
+    unownedListeners = @($verify.unownedListeners)
+    clean = $verify.clean
+}
+
+if (-not $verify.clean) {
+    if (-not $meta) {
+        $meta = [pscustomobject]@{
+            schemaVersion = "v0.1-rc3"
+            lifecycleState = "DEGRADED"
+            instanceId = $effInstanceId
+            launchToken = $effLaunchToken
+            dataDir = $resolvedDataDir
+            port = $effPort
+            pgPort = $effPgPort
+            usesExternalDatabaseUrl = $usesExternalDb
+            ownedProcesses = @()
         }
+    } else {
+        $meta.lifecycleState = "DEGRADED"
     }
-    Write-Output "REFUSING_TO_KILL_UNOWNED_LISTENER: Target port(s) remain held by unowned process(es). Stop them manually or pick another port:"
-    $unowned | ConvertTo-Json -Depth 4
+    if ($verify.remainingOwnedPids.Count -gt 0) {
+        $pmLeft = Get-ProcessMap
+        $remSet = New-Object System.Collections.Generic.HashSet[int]
+        foreach ($rpVal in $verify.remainingOwnedPids) { [void]$remSet.Add([int]$rpVal) }
+        $meta.ownedProcesses = ConvertTo-OwnedProcessRecords -PidSet $remSet -ProcById $pmLeft.ById
+    }
+    $meta | Add-Member -NotePropertyName "cleanupResult" -NotePropertyValue $cleanupSummary -Force
+    $meta | Add-Member -NotePropertyName "degradedAt" -NotePropertyValue ((Get-Date).ToUniversalTime().ToString("o")) -Force
+    $meta | Add-Member -NotePropertyName "remediationHint" -NotePropertyValue "Stop refused to terminate unowned listener(s) or could not terminate residual owned PIDs on port(s) $($targetPorts -join ', '). Metadata preserved at $metaFile." -Force
+    Write-InstanceMetadata -Path $metaFile -Data $meta
+
+    if ($verify.unownedListeners.Count -gt 0) {
+        Write-Output "REFUSING_TO_KILL_UNOWNED_LISTENER: Target port(s) remain held by unowned process(es). Stop them manually or pick another port:"
+        $verify.unownedListeners | ConvertTo-Json -Depth 4
+    } else {
+        Write-Output "DEGRADED_STOP_INCOMPLETE: Residual owned processes remain:"
+        $cleanupSummary | ConvertTo-Json -Depth 4
+    }
     exit 2
 }
 
-if ($stoppedList.Count -eq 0) {
+Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+if ($isDefaultDataDir) {
+    Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
+}
+
+if ($meta) {
+    $meta.lifecycleState = "STOPPED"
+    $meta.ownedProcesses = @()
+    $meta | Add-Member -NotePropertyName "stoppedAt" -NotePropertyValue ((Get-Date).ToUniversalTime().ToString("o")) -Force
+    $meta | Add-Member -NotePropertyName "cleanupResult" -NotePropertyValue $cleanupSummary -Force
+    Write-InstanceMetadata -Path $metaFile -Data $meta
+}
+
+if ($stoppedList.Count -eq 0 -and $verify.lateStartersCaught.Count -eq 0) {
     Write-Output "Paperclip [$effInstanceId] already stopped cleanly (ports $($targetPorts -join ', ') free)."
 } else {
     Write-Output "All verified Paperclip [$effInstanceId] processes stopped cleanly (ports $($targetPorts -join ', ') free)."

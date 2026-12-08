@@ -1,6 +1,6 @@
 param(
-    [string]$OutZip = "D:\Workspace\AIWorkHub\AIWorkHub_V01_RC2_ReviewPack.zip",
-    [string]$TargetTag = "v0.1-rc2"
+    [string]$OutZip = "D:\Workspace\AIWorkHub\AIWorkHub_V01_RC3_ReviewPack.zip",
+    [string]$TargetTag = "v0.1-rc3"
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,7 +56,7 @@ try {
 
     $hashFile = Join-Path $workhubRoot "docs\v01-hashes.sha256.txt"
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("# AI WorkHub V0.1 RC2 Tracked File SHA-256 Manifest")
+    $lines.Add("# AI WorkHub V0.1 RC3 Tracked File SHA-256 Manifest")
     $lines.Add("# GeneratedAt: $((Get-Date).ToUniversalTime().ToString('o'))")
     $lines.Add("# GitHEAD: $head")
     $lines.Add("# GitTargetTag: $TargetTag")
@@ -86,7 +86,7 @@ try {
 
         $manifestPath = Join-Path $stage "MANIFEST.md"
         $manifestContent = @"
-# AI WorkHub V0.1 RC2 Review Pack (``$TargetTag``)
+# AI WorkHub V0.1 RC3 Review Pack (``$TargetTag``)
 
 - **Git Annotated Tag**: ``$TargetTag`` (Tag Object: ``$tagObj``, Peeled Commit: ``$peeled``)
 - **Git HEAD**: ``$head``
@@ -96,16 +96,13 @@ try {
 
 ## Key Delivery Index
 
-1. **RC2 Summary & Closure Matrix**: ``workhub/docs/RC2_REMEDIATION_SUMMARY.md``, ``workhub/docs/RC2_GATE_CLOSURE_MATRIX.md``
-2. **RC2 Regression Report & Evidence**: ``workhub/docs/RC2_REGRESSION_REPORT.md``, ``workhub/docs/evidence/rc2-remediation-report.json``, ``workhub/docs/v01-e2e-report.json``
-3. **RC-01 Paired Persistent DR**: ``workhub/scripts/backup-all.ps1``, ``workhub/scripts/backup-paperclip-pg.mjs``, ``workhub/scripts/restore-paired.ps1``, ``workhub/docs/BACKUP_AND_RESTORE.md``
-4. **RC-02 Inbox Review & Approval Closure**: ``workhub/src/service.mjs``, ``workhub/src/server.mjs``, ``workhub/web/{index.html,app.js}``
-5. **RC-03 Instance-Safe Start/Stop/Status**: ``workhub/scripts/{start,stop,status}-workhub.ps1``, ``workhub/scripts/{start-paperclip-nonadmin,stop-paperclip}.ps1``
-6. **RC-04 Idempotent Restore Normalization**: ``workhub/src/service.mjs`` (``normalizeTaskSnapshotBusinessFacts``)
-7. **P2-A..E Improvements**: Inbox polling & stale banner, Handoff display, 503 draft preservation, truthful ``toolVersion`` (``unknown`` fallback), PS 5.1/7 UTF-8 encoding
-8. **Screenshots**: ``workhub/docs/screenshots/v01-{dashboard,projects-tasks,agents-tools,inbox-approval,timeline-backup}.png``
-9. **Test Suites (`npm run test:*`)**: ``validate-trace.mjs``, ``integration.test.mjs``, ``r1-remediation.test.mjs``, ``r2-remediation.test.mjs``, ``v01a-restore-invariants.test.mjs``, ``rc2-remediation.test.mjs``, ``v01-browser-e2e.test.mjs``
-10. **Updated Guides & Astra Handoff**: ``workhub/docs/{USER_GUIDE.md,BACKUP_AND_RESTORE.md,V01_BACKLOG.md,ASTRA_ACCEPTANCE_HANDOFF.md}``
+1. **RC3 Summary & Closure Matrix**: ``workhub/docs/RC3_REMEDIATION_SUMMARY.md``, ``workhub/docs/RC3_GATE_CLOSURE_MATRIX.md``
+2. **RC3 Regression Report & Raw Suite Logs**: ``workhub/docs/RC3_REGRESSION_REPORT.md``, ``workhub/docs/evidence/test-runs/test-*.txt``, ``workhub/docs/evidence/test-runs/rc2-vs-rc3-diff.txt``
+3. **WP1 Authoritative Consistency & Paired Backup/Restore (RC-01 & RC-04)**: ``workhub/src/authoritative-sync.mjs``, ``workhub/src/service.mjs``, ``workhub/src/server.mjs``, ``workhub/scripts/backup-all.ps1``, ``workhub/scripts/backup-paperclip-pg.mjs``, ``workhub/scripts/restore-paired.ps1``, ``workhub/docs/evidence/wp1-consistency-report.json``
+4. **WP2 Instance Lifecycle & Precise Process Ownership (RC-03)**: ``workhub/scripts/instance-lifecycle.ps1``, ``workhub/scripts/{start-paperclip-nonadmin,stop-paperclip,start-workhub,stop-workhub,status-workhub,restore-paired}.ps1``, ``workhub/docs/evidence/wp2-lifecycle-report.json``
+5. **RC2 Retest Preserved Features & Evidence**: ``workhub/docs/evidence/rc2-remediation-report.json``, ``workhub/docs/v01-e2e-report.json``, ``workhub/docs/screenshots/v01-{dashboard,projects-tasks,agents-tools,inbox-approval,timeline-backup}.png``
+6. **9 Test Suites (`npm run test:*`)**: ``validate-trace.mjs``, ``integration.test.mjs``, ``r1-remediation.test.mjs``, ``r2-remediation.test.mjs``, ``v01a-restore-invariants.test.mjs``, ``rc2-remediation.test.mjs``, ``wp1-authoritative-consistency.test.mjs``, ``wp2-lifecycle-ownership.test.mjs``, ``v01-browser-e2e.test.mjs``
+7. **Updated Guides & Astra Handoff**: ``workhub/docs/{USER_GUIDE.md,BACKUP_AND_RESTORE.md,V01_BACKLOG.md,ASTRA_ACCEPTANCE_HANDOFF.md}``
 "@
         [System.IO.File]::WriteAllText($manifestPath, $manifestContent, [System.Text.UTF8Encoding]::new($false))
 

@@ -40,23 +40,31 @@ if (-not ($Username -and $password)) {
     throw "Set WORKHUB_OWNER_USERNAME and WORKHUB_OWNER_PASSWORD (or pass -Username and -PasswordFile)."
 }
 
-# 1. Authenticate Owner via short-lived Bearer token (UTF-8 safe in PS 5.1 & PS 7)
-$loginJson = @{ username = $Username; password = $password } | ConvertTo-Json -Compress
-$loginBytes = [System.Text.Encoding]::UTF8.GetBytes($loginJson)
-$loginRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/owner/login" -ContentType "application/json; charset=utf-8" -Body $loginBytes
-$headers = @{ Authorization = "Bearer $($loginRes.sessionToken)" }
-
-$paperclipVersion = $null
-try {
-    $pcHealth = Invoke-RestMethod -UseBasicParsing -Method Get -Uri "$PaperclipUrl/api/health" -TimeoutSec 5
-    $paperclipVersion = $pcHealth.version
-} catch {}
+# 0. Verify Paperclip is reachable BEFORE starting paired backup (fail-closed)
+$pcHealth = Invoke-RestMethod -UseBasicParsing -Method Get -Uri "$PaperclipUrl/api/health" -TimeoutSec 5
+if (-not $pcHealth -or $pcHealth.status -ne "ok") {
+    throw "Paperclip authoritative health check failed at $PaperclipUrl/api/health. Refusing formal paired backup."
+}
+$paperclipVersion = $pcHealth.version
 
 try {
-    # 2. Export WorkHub JSON Bundle (preserve exact UTF-8 bytes)
+    # 1. Authenticate Owner via short-lived Bearer token (UTF-8 safe in PS 5.1 & PS 7)
+    $loginJson = @{ username = $Username; password = $password } | ConvertTo-Json -Compress
+    $loginBytes = [System.Text.Encoding]::UTF8.GetBytes($loginJson)
+    $loginRes = Invoke-RestMethod -Method Post -Uri "$WorkHubUrl/v1/owner/login" -ContentType "application/json; charset=utf-8" -Body $loginBytes
+    $headers = @{ Authorization = "Bearer $($loginRes.sessionToken)" }
+} catch {
+    throw "Failed to authenticate Owner against $WorkHubUrl/v1/owner/login: $($_.Exception.Message)"
+}
+
+try {
+    # 2. Export Authoritatively-Verified WorkHub JSON Bundle (preserve exact UTF-8 bytes)
     $bundlePath = Join-Path $OutDir "workhub-bundle.json"
     Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$WorkHubUrl/v1/traces/export" -Headers $headers -OutFile $bundlePath
     $bundle = Get-Content -Raw -Encoding UTF8 -LiteralPath $bundlePath | ConvertFrom-Json
+    if (-not $bundle -or $bundle.manifest.restorable -ne $true -or $bundle.manifest.exportScope -ne "full_backup" -or $bundle.manifest.authoritativeVerification.verified -ne $true) {
+        throw "WorkHub export is not an authoritatively verified full backup. Refusing to mark paired backup as complete."
+    }
 
     # 3. Create WorkHub SQLite Hot Backup (VACUUM INTO)
     $sqlitePath = Join-Path $OutDir "workhub-snapshot.sqlite"
@@ -77,19 +85,46 @@ try {
         throw "Paperclip PG backup failed"
     }
 
-    # 5. Write Paired Manifest (v0.1-rc2 coordinated snapshot metadata)
+    # 5. Cross-Store Paired Backup Verification against actual PG dump & SQLite snapshot before writing success manifest
+    $verifyArgs = @(
+        (Join-Path $PSScriptRoot "backup-paperclip-pg.mjs"),
+        "--verify-paired-backup", $pgPath,
+        "--bundle", $bundlePath,
+        "--sqlite", $sqlitePath
+    )
+    if ($DatabaseUrl) {
+        $verifyArgs += @("--pg-url", $DatabaseUrl)
+    } else {
+        $verifyArgs += @("--pg-port", "$PgPort")
+    }
+    $verifyRaw = & node @verifyArgs
+    if ($LASTEXITCODE -ne 0) {
+        $manifestPath = Join-Path $OutDir "backup-manifest.sha256.json"
+        if (Test-Path -LiteralPath $manifestPath) { Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue }
+        throw "Paired backup cross-store consistency check failed (dump vs WorkHub bundle/SQLite). Backup is incomplete and NOT restorable: $($verifyRaw -join ' ')"
+    }
+    $pairVerify = $verifyRaw | ConvertFrom-Json
+
+    # 6. Write Paired Manifest ONLY after verification passes (v0.1-rc3 verified paired snapshot)
     $manifestPath = Join-Path $OutDir "backup-manifest.sha256.json"
     $manifest = [pscustomobject]@{
-        manifestVersion = "v0.1-rc2"
+        manifestVersion = "v0.1-rc3"
         createdAt = (Get-Date).ToUniversalTime().ToString("o")
         outDir = $OutDir
-        consistencyMode = "coordinated_snapshot"
+        consistencyMode = "verified_paired_snapshot"
         workhubBundleFormat = $bundle.format
         workhubBundleVersion = $bundle.manifest.bundleVersion
         bundleEvents = $bundle.manifest.eventCount
         bundleTraceSha256 = $bundle.manifest.traceJsonlSha256
         paperclipBaseline = "v2026.1202.0"
         paperclipVersion = $paperclipVersion
+        pairedVerification = [pscustomobject]@{
+            ok = $pairVerify.ok
+            verifiedTasksCount = $pairVerify.verifiedTasksCount
+            totalBundleTasks = $pairVerify.totalBundleTasks
+            heartbeatRunsForBundleCompanies = $pairVerify.heartbeatRunsForBundleCompanies
+            sqliteChecked = $pairVerify.sqliteChecked
+        }
         files = @(
             foreach ($f in @($bundlePath, $sqlitePath, $pgPath)) {
                 [pscustomobject]@{

@@ -1,0 +1,21 @@
+
+> @aiworkhub/workhub@0.1.0 test:r1
+> node tests/r1-remediation.test.mjs
+
+PASS [M1-Loopback-Guard] Startup rejected non-loopback bind
+PASS [M1-No-Implicit-FailOpen-Paperclip-Unreachable] No implicit session issued when Paperclip is unreachable
+PASS [M1-Unauthenticated-Access-Denied] All unauthenticated data and approval requests denied
+PASS [M1-External-Token-Forbidden-On-Owner-Routes] External agent tokens blocked from all Owner data and approval routes
+PASS [M1-CLI-Rejects-Plaintext-Token-Flag] Plaintext --token CLI flag rejected; env/file required
+PASS [M3-1-Rollback-Missing-Artifact] Rejected event committed zero Run projection or gap state
+PASS [M3-2-Reject-Abnormal-Sequence-Jump] Huge jump rejected in 2ms without CPU/memory exhaustion
+PASS [M3-3-Explicit-OutOfOrder-Run-Vs-Domain-Flags] Compact gaps and separate runProjectionApplied vs domainEffectApplied flags verified
+PASS [M1-Authenticated-Owner-Approval-Audit] Approval recorded with authenticated Owner ID, never local-board
+PASS [M2-Reject-Forged-Approval-Snapshot-No-Partial-Writes] Snapshot tampering without matching Trace rejected atomically
+PASS [M2-Reject-Cross-Issue-Snapshot-Association] Cross-issue association mismatch rejected with zero partial writes
+PASS [M2-Restore-Preserves-Projection-And-Seq-Semantics] Projection flags and originalServerSeq preserved identically
+PASS [M2-Restored-Session-Reauth-And-PostRestore-Idempotency] Post-restore idempotency, conflict rejection, and session re-authorization all verified
+PASS [M1-Owner-Logout-Revokes-Session] Revoked owner session cannot be reused
+
+ALL 14 M1-M3 REMEDIATION CASES PASSED! (Paperclip heartbeat delta=0)
+[EXIT_CODE=0, DURATION_MS=963]

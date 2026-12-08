@@ -3,6 +3,12 @@ import { withImmediateTransaction } from "./db.mjs";
 import { generateSessionToken, hashToken, sanitizeExternalUrl } from "./auth.mjs";
 import { buildTaskContextSnapshot } from "./paperclip-client.mjs";
 import {
+  buildAuthoritativeTaskSnapshotRow,
+  compareAuthoritativeIssueToTaskMapping,
+  fetchAuthoritativeIssues,
+  normalizeTaskSnapshotBusinessFacts,
+} from "./authoritative-sync.mjs";
+import {
   canonicalStringify,
   sha256Hex,
   validateCanonicalTrace,
@@ -18,32 +24,7 @@ export function eventCompositeKey(companyId, eventId) {
   return `${companyId}\0${eventId}`;
 }
 
-export function normalizeTaskSnapshotBusinessFacts(row) {
-  if (!row || typeof row !== "object") return null;
-  let ctx = {};
-  if (typeof row.task_context_json === "string") {
-    try {
-      ctx = JSON.parse(row.task_context_json);
-    } catch {
-      ctx = {};
-    }
-  } else if (row.task_context_json && typeof row.task_context_json === "object") {
-    ctx = row.task_context_json;
-  }
-  return {
-    issue_id: row.issue_id,
-    company_id: row.company_id,
-    project_id: row.project_id ?? "unassigned",
-    identifier: row.identifier ?? null,
-    title: row.title ?? "",
-    status: row.status ?? "todo",
-    assignee_user_id: row.assignee_user_id ?? null,
-    taskContextBusiness: {
-      goal: typeof ctx.goal === "string" ? ctx.goal : "",
-      acceptanceCriteria: Array.isArray(ctx.acceptanceCriteria) ? ctx.acceptanceCriteria : [],
-    },
-  };
-}
+export { normalizeTaskSnapshotBusinessFacts };
 
 function parseLatestHandoff(canonicalJson) {
   if (!canonicalJson) return null;
@@ -2503,7 +2484,7 @@ export class WorkHubService {
     return { ok: true, status: 200, data: { markedCount: inbox.notifications.length } };
   }
 
-  exportTraceBundle({ companyId, nowIso }) {
+  async exportTraceBundle({ companyId, nowIso, allowUnverifiedReadonly = false }) {
     const whereClause = companyId ? "WHERE company_id = ?" : "";
     const params = companyId ? [companyId] : [];
 
@@ -2516,12 +2497,14 @@ export class WorkHubService {
 
     const validatedLines = [];
     const eventMeta = [];
+    const parsedEvents = [];
     for (const row of eventsRows) {
       const evt = JSON.parse(row.canonical_json);
       const check = validateCanonicalTrace(evt);
       if (!check.ok) {
         throw new Error(`Export validation failed for event ${evt.eventId}: ${JSON.stringify(check.errors)}`);
       }
+      parsedEvents.push(evt);
       validatedLines.push(JSON.stringify(evt));
       eventMeta.push({
         companyId: evt.companyId,
@@ -2571,8 +2554,8 @@ export class WorkHubService {
     const artifactVersions = this.db
       .prepare(`SELECT * FROM artifact_versions ${whereClause} ORDER BY published_at ASC`)
       .all(...params);
-    const taskMappings = this.db
-      .prepare(`SELECT * FROM task_snapshots ${whereClause} ORDER BY fetched_at ASC`)
+    const cachedTaskMappings = this.db
+      .prepare(`SELECT * FROM task_snapshots ${whereClause} ORDER BY issue_id ASC`)
       .all(...params);
     const roleBindings = this.db
       .prepare(`SELECT * FROM task_role_bindings ${whereClause} ORDER BY created_at ASC`)
@@ -2581,6 +2564,199 @@ export class WorkHubService {
       .prepare(`SELECT * FROM task_workhub_meta ${whereClause} ORDER BY issue_id ASC`)
       .all(...params);
 
+    const expectedCompanyByIssue = new Map();
+    const recordIssueCompany = (issueId, cid, srcLabel) => {
+      if (!issueId) return;
+      const existing = expectedCompanyByIssue.get(issueId);
+      if (existing && cid && existing !== cid) {
+        expectedCompanyByIssue.set(issueId, `__conflict__:${srcLabel}:${existing}!=${cid}`);
+      } else if (!existing && cid) {
+        expectedCompanyByIssue.set(issueId, cid);
+      }
+    };
+    for (const t of cachedTaskMappings) recordIssueCompany(t.issue_id, t.company_id, "task_snapshots");
+    for (const b of roleBindings) recordIssueCompany(b.issue_id, b.company_id, "task_role_bindings");
+    for (const s of sessions) recordIssueCompany(s.issueId, s.companyId, "external_sessions");
+    for (const r of runs) recordIssueCompany(r.issue_id, r.company_id, "external_runs");
+    for (const a of artifactVersions) recordIssueCompany(a.issue_id, a.company_id, "artifact_versions");
+    for (const tm of taskMeta) recordIssueCompany(tm.issue_id, tm.company_id, "task_workhub_meta");
+    for (const evt of parsedEvents) recordIssueCompany(evt.issueId, evt.companyId, "trace_events");
+
+    const referencedIssueIds = [...expectedCompanyByIssue.keys()].sort();
+    const authRes = await fetchAuthoritativeIssues(this.paperclip, referencedIssueIds);
+
+    if (!companyId && !authRes.ok) {
+      if (allowUnverifiedReadonly && authRes.error === "paperclip_unreachable") {
+        const unverifiedManifest = {
+          schemaVersion: "0.2.1",
+          bundleVersion: "v0.1",
+          exportScope: "unverified_readonly",
+          restorable: false,
+          scopeNote:
+            "Standalone read-only trace export captured while Paperclip was unreachable; NOT authoritative and NOT restorable in V0.1.",
+          authoritativeVerification: {
+            verified: false,
+            verifiedAt: nowIso,
+            reason: authRes.error,
+            details: authRes.details ?? [],
+          },
+          integrityNote:
+            "SHA-256 hashes verify structural integrity only and are not cryptographic origin signatures; restore requires authenticated Owner authorization.",
+          eventCount: validatedLines.length,
+          traceJsonlSha256: sha256Hex(traceJsonl),
+          eventMetaSha256: sha256Hex(canonicalStringify(eventMeta)),
+          taskMappingsCount: cachedTaskMappings.length,
+          taskMappingsSha256: sha256Hex(canonicalStringify(cachedTaskMappings)),
+          roleBindingsCount: roleBindings.length,
+          roleBindingsSha256: sha256Hex(canonicalStringify(roleBindings)),
+          sessionsCount: sessions.length,
+          sessionsSha256: sha256Hex(canonicalStringify(sessions)),
+          runsCount: runs.length,
+          runsSha256: sha256Hex(canonicalStringify(runs)),
+          artifactVersionsCount: artifactVersions.length,
+          artifactVersionsSha256: sha256Hex(canonicalStringify(artifactVersions)),
+          taskMetaCount: taskMeta.length,
+          taskMetaSha256: sha256Hex(canonicalStringify(taskMeta)),
+        };
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            format: "aiworkhub.trace-bundle.v0.2.1-v0.1",
+            exportedAt: nowIso,
+            companyId: null,
+            manifest: unverifiedManifest,
+            taskMappings: cachedTaskMappings,
+            roleBindings,
+            sessions,
+            runs,
+            artifactVersions,
+            taskMeta,
+            eventMeta,
+            traceJsonl,
+          },
+        };
+      }
+      return {
+        ok: false,
+        status: authRes.status,
+        error: authRes.error === "paperclip_unreachable" ? "paperclip_unreachable_for_backup" : authRes.error,
+        details: authRes.details ?? ["Paperclip authoritative state must be reachable for formal full backup."],
+      };
+    }
+
+    let taskMappings = cachedTaskMappings;
+    let authoritativeVerification = {
+      verified: Boolean(authRes.ok),
+      verifiedAt: nowIso,
+      verifiedIssuesCount: 0,
+    };
+
+    if (authRes.ok) {
+      const mismatchDetails = [];
+      const cachedRoleByIssue = new Map();
+      for (const row of cachedTaskMappings) {
+        let role = "human_owner";
+        try {
+          const parsedCtx = JSON.parse(row.task_context_json);
+          if (typeof parsedCtx?.role === "string" && parsedCtx.role.trim()) {
+            role = parsedCtx.role.trim();
+          }
+        } catch {}
+        cachedRoleByIssue.set(row.issue_id, role);
+      }
+
+      const freshMappings = [];
+      for (const issueId of referencedIssueIds) {
+        const expectedCompany = expectedCompanyByIssue.get(issueId);
+        const liveIssue = authRes.issuesById.get(issueId);
+        if (!liveIssue) {
+          mismatchDetails.push(`Issue ${issueId} missing from Paperclip authoritative response`);
+          continue;
+        }
+        if (String(expectedCompany).startsWith("__conflict__:")) {
+          mismatchDetails.push(`WorkHub tables contain conflicting company_id values for issue ${issueId}: ${expectedCompany}`);
+          continue;
+        }
+        if (expectedCompany && liveIssue.companyId !== expectedCompany) {
+          mismatchDetails.push(
+            `Issue ${issueId} authoritative companyId (${liveIssue.companyId}) mismatches WorkHub records (${expectedCompany})`
+          );
+          continue;
+        }
+        if (!companyId || liveIssue.companyId === companyId) {
+          freshMappings.push(buildAuthoritativeTaskSnapshotRow(liveIssue, nowIso, cachedRoleByIssue.get(issueId) ?? "human_owner"));
+        }
+      }
+
+      if (mismatchDetails.length > 0 && !companyId) {
+        return {
+          ok: false,
+          status: 409,
+          error: "authoritative_company_mismatch",
+          details: mismatchDetails,
+        };
+      }
+
+      if (mismatchDetails.length === 0) {
+        taskMappings = freshMappings;
+        // Refresh ONLY task_snapshots cache in SQLite so paired hot SQLite backup matches live Paperclip state.
+        // Historical trace_events, external_sessions, external_runs, artifact_versions, and role_bindings are NEVER rewritten.
+        if (taskMappings.length > 0) {
+          withImmediateTransaction(this.db, () => {
+            const upsertStmt = this.db.prepare(
+              `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(issue_id) DO UPDATE SET
+                 company_id = excluded.company_id,
+                 project_id = excluded.project_id,
+                 identifier = excluded.identifier,
+                 title = excluded.title,
+                 status = excluded.status,
+                 assignee_user_id = excluded.assignee_user_id,
+                 task_context_json = excluded.task_context_json,
+                 fetched_at = excluded.fetched_at`
+            );
+            for (const row of taskMappings) {
+              upsertStmt.run(
+                row.issue_id,
+                row.company_id,
+                row.project_id,
+                row.identifier,
+                row.title,
+                row.status,
+                row.assignee_user_id,
+                row.task_context_json,
+                row.fetched_at
+              );
+            }
+          });
+        }
+        authoritativeVerification = {
+          verified: true,
+          verifiedAt: nowIso,
+          verifiedIssuesCount: taskMappings.length,
+          authoritativeTaskFactsSha256: sha256Hex(
+            canonicalStringify(taskMappings.map((row) => normalizeTaskSnapshotBusinessFacts(row)))
+          ),
+        };
+      } else {
+        authoritativeVerification = {
+          verified: false,
+          verifiedAt: nowIso,
+          reason: "authoritative_company_mismatch",
+          details: mismatchDetails,
+        };
+      }
+    } else if (companyId) {
+      authoritativeVerification = {
+        verified: false,
+        verifiedAt: nowIso,
+        reason: authRes.error,
+        details: authRes.details ?? [],
+      };
+    }
+
     const manifest = {
       schemaVersion: "0.2.1",
       bundleVersion: "v0.1",
@@ -2588,7 +2764,8 @@ export class WorkHubService {
       restorable: !companyId,
       scopeNote: companyId
         ? "Company-filtered export is for inspection/analysis only and is not restorable in V0.1."
-        : "Full unfiltered backup eligible for empty-target restore or exact idempotent retry.",
+        : "Full unfiltered backup verified against authoritative Paperclip task state; eligible for empty-target restore or strict idempotent retry.",
+      authoritativeVerification,
       integrityNote:
         "SHA-256 hashes verify structural integrity only and are not cryptographic origin signatures; restore requires authenticated Owner authorization.",
       eventCount: validatedLines.length,
@@ -2609,18 +2786,22 @@ export class WorkHubService {
     };
 
     return {
-      format: "aiworkhub.trace-bundle.v0.2.1-v0.1",
-      exportedAt: nowIso,
-      companyId: companyId ?? null,
-      manifest,
-      taskMappings,
-      roleBindings,
-      sessions,
-      runs,
-      artifactVersions,
-      taskMeta,
-      eventMeta,
-      traceJsonl,
+      ok: true,
+      status: 200,
+      data: {
+        format: "aiworkhub.trace-bundle.v0.2.1-v0.1",
+        exportedAt: nowIso,
+        companyId: companyId ?? null,
+        manifest,
+        taskMappings,
+        roleBindings,
+        sessions,
+        runs,
+        artifactVersions,
+        taskMeta,
+        eventMeta,
+        traceJsonl,
+      },
     };
   }
 
@@ -2810,7 +2991,7 @@ export class WorkHubService {
     return diffs;
   }
 
-  validateRestoreBundle(bundle) {
+  async validateRestoreBundle(bundle) {
     const supportedFormats = new Set(["aiworkhub.trace-bundle.v0.2.1-v0.1", "aiworkhub.trace-bundle.v0.2.1-r1"]);
     if (!bundle || typeof bundle !== "object" || !supportedFormats.has(bundle.format)) {
       return { ok: false, status: 400, error: "invalid_bundle_format" };
@@ -2830,7 +3011,18 @@ export class WorkHubService {
       return { ok: false, status: 400, error: "unsupported_manifest_version" };
     }
 
-    // P1-03: Converged V0.1 support rejects company-filtered / scoped bundles before any DB touch
+    if (m.exportScope === "unverified_readonly") {
+      return {
+        ok: false,
+        status: 400,
+        error: "unverified_bundle_restore_not_supported",
+        details: [
+          "Standalone unverified trace exports captured while Paperclip was unreachable cannot be used for V0.1 restore.",
+        ],
+      };
+    }
+
+    // P1-03: Converged V0.1 support rejects company-filtered / non-restorable bundles before any DB touch
     if (
       (bundle.companyId !== null && bundle.companyId !== undefined) ||
       m.restorable === false ||
@@ -3276,7 +3468,44 @@ export class WorkHubService {
       }
     }
 
+    // Phase 2 (RC3 WP1): Authoritative Paperclip state verification (read-only; never mutates Sidecar or Paperclip)
+    const dbIssueRows = this.db.prepare("SELECT issue_id FROM task_snapshots").all();
+    const allIssueIds = [...new Set([...bundle.taskMappings.map((t) => t.issue_id), ...dbIssueRows.map((r) => r.issue_id)])];
+    const authRes = await fetchAuthoritativeIssues(this.paperclip, allIssueIds);
+    if (!authRes.ok && authRes.error === "paperclip_unreachable") {
+      return {
+        ok: false,
+        status: 503,
+        error: "paperclip_unreachable_for_restore_verification",
+        details: authRes.details ?? ["Cannot verify authoritative Paperclip task state while Paperclip is unreachable."],
+      };
+    }
+
     if (businessCount === 0) {
+      if (!authRes.ok) {
+        return {
+          ok: false,
+          status: authRes.status,
+          error: authRes.error,
+          details: authRes.details ?? [],
+        };
+      }
+      const authDiffs = [];
+      for (const t of bundle.taskMappings) {
+        const liveIssue = authRes.issuesById.get(t.issue_id);
+        const cmp = compareAuthoritativeIssueToTaskMapping(liveIssue, t);
+        if (!cmp.match) {
+          authDiffs.push(`Authoritative Paperclip issue ${t.issue_id} differs from bundle: ${cmp.diffs.join("; ")}`);
+        }
+      }
+      if (authDiffs.length > 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: "authoritative_state_mismatch",
+          details: authDiffs,
+        };
+      }
       return {
         ok: true,
         status: 200,
@@ -3295,6 +3524,20 @@ export class WorkHubService {
     }
 
     const targetDiffs = this.compareTargetDbToBundle(bundle, parsedEvents, metaByKey);
+    if (!authRes.ok) {
+      targetDiffs.push(
+        `Authoritative Paperclip verification failed (${authRes.error}): ${(authRes.details ?? []).join("; ")}`
+      );
+    } else {
+      for (const t of bundle.taskMappings) {
+        const liveIssue = authRes.issuesById.get(t.issue_id);
+        const cmp = compareAuthoritativeIssueToTaskMapping(liveIssue, t);
+        if (!cmp.match) {
+          targetDiffs.push(`Authoritative Paperclip issue ${t.issue_id} differs from bundle: ${cmp.diffs.join("; ")}`);
+        }
+      }
+    }
+
     if (conflicts.length === 0 && targetDiffs.length === 0) {
       return {
         ok: true,
@@ -3325,8 +3568,8 @@ export class WorkHubService {
     };
   }
 
-  applyRestoreBundle(bundle) {
-    const check = this.validateRestoreBundle(bundle);
+  async applyRestoreBundle(bundle) {
+    const check = await this.validateRestoreBundle(bundle);
     if (!check.ok) return check;
     if (check.data.restoreMode === "idempotent_retry") {
       return {
@@ -3342,6 +3585,23 @@ export class WorkHubService {
     }
 
     return withImmediateTransaction(this.db, () => {
+      const currentBusinessCount = [
+        "task_snapshots",
+        "task_role_bindings",
+        "external_sessions",
+        "external_runs",
+        "artifact_versions",
+        "trace_events",
+        "task_workhub_meta",
+      ].reduce((acc, tbl) => acc + Number(this.db.prepare(`SELECT count(*) AS cnt FROM ${tbl}`).get().cnt), 0);
+      if (currentBusinessCount > 0) {
+        return {
+          ok: false,
+          status: 409,
+          error: "target_db_changed_during_restore",
+          details: ["Target business database became non-empty before restore transaction began."],
+        };
+      }
       for (const t of bundle.taskMappings) {
         this.db
           .prepare(

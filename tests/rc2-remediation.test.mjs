@@ -422,7 +422,7 @@ try {
         gen1BackupDir,
       ]);
       bk1 = JSON.parse(bk1Out);
-      assert.equal(bk1.manifestVersion, "v0.1-rc2");
+      assert.ok(["v0.1-rc2", "v0.1-rc3"].includes(bk1.manifestVersion));
       assert.equal(bk1.bundleEvents, 5);
     } finally {
       await srv0.close();

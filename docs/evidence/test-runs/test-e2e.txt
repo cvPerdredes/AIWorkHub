@@ -1,0 +1,69 @@
+
+> @aiworkhub/workhub@0.1.0 test:e2e
+> node tests/v01-browser-e2e.test.mjs
+
+{
+  "verifiedAt": "2026-12-08T01:35:44.876Z",
+  "browser": "158.0.4370.61",
+  "paperclipHeartbeatRuns": 0,
+  "createdTaskId": "337f891b-0bf6-4c7a-85cd-51566213c6f9",
+  "agSessId": "sess_eccf5883-b075-4f46-a4de-a02be3f177bf",
+  "revSessId": "sess_dd454d05-6364-4a2e-b696-25980ec6b0ab",
+  "exportedEventCount": 8,
+  "pairedBackupFiles": [
+    {
+      "name": "workhub-bundle.json",
+      "bytes": 22094,
+      "sha256": "bc4240d65a2b0f23a9550d0bb7f5266badc702592db307999b822d5a62edebab"
+    },
+    {
+      "name": "workhub-snapshot.sqlite",
+      "bytes": 139264,
+      "sha256": "c70049cca6d9ed5bda8b9d6bb9e6a955678f9040a16a017d2064393374770eb9"
+    },
+    {
+      "name": "paperclip-db.sql.gz",
+      "bytes": 164616,
+      "sha256": "c6c29d824c2ed1e57a2ca91f455a4feb36a1b0c9213756a8e92a056550f3eee0"
+    }
+  ],
+  "pgRestoreCheck": {
+    "ok": true,
+    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-E66n0m\\paired-backup\\paperclip-db.sql.gz",
+    "verifiedDatabase": "paperclip_restore_check_1796693724881",
+    "restoredCounts": {
+      "companies": 61,
+      "projects": 61,
+      "issues": 72,
+      "heartbeatRuns": 0
+    }
+  },
+  "restoreScriptValidate": {
+    "valid": true,
+    "restoreMode": "empty_target_full_restore",
+    "schemaErrors": [],
+    "conflicts": [],
+    "idempotentSkips": 0,
+    "toInsert": 8,
+    "totalLines": 8
+  },
+  "statusSourceTransition": {
+    "before": "manual_registration",
+    "after": "agent_reported"
+  },
+  "activeReportingEvidence": "docs\\evidence\\antigravity-active-reporting.json",
+  "paperclipCredentialLeaks": 0,
+  "paperclipRequestsObserved": 1001,
+  "xssImgCount": 0,
+  "consoleErrorsCount": 0,
+  "pageErrorsCount": 0,
+  "screenshots": [
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-dashboard.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-projects-tasks.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-agents-tools.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-inbox-approval.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-timeline-backup.png"
+  ],
+  "pass": true
+}
+[EXIT_CODE=0, DURATION_MS=63197]

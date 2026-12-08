@@ -11,6 +11,8 @@
     "test:r2": "node tests/r2-remediation.test.mjs",
     "test:invariants": "node tests/v01a-restore-invariants.test.mjs",
     "test:rc2": "node tests/rc2-remediation.test.mjs",
+    "test:wp1": "node tests/wp1-authoritative-consistency.test.mjs",
+    "test:wp2": "node tests/wp2-lifecycle-ownership.test.mjs",
     "test:e2e": "node tests/v01-browser-e2e.test.mjs"
   },
   "dependencies": {

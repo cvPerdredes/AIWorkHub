@@ -1,0 +1,76 @@
+{
+  "verifiedAt": "2026-12-08T01:25:05.547Z",
+  "paperclipUrl": "http://127.0.0.1:3100",
+  "pgPort": 54329,
+  "invariants": {
+    "I1_formal_paired_backup_empty_restore": true,
+    "I2_restored_state_matches_authoritative": true,
+    "I3_historical_trace_not_rewritten": true,
+    "I4_browse_cache_refresh_preserves_idempotency": true,
+    "I5_real_business_mutation_never_ignored": true,
+    "I6_illegal_and_unreachable_ops_rejected_zero_writes": true
+  },
+  "scenarios": [
+    {
+      "id": "WP1-S1-NativeMove",
+      "name": "Native Paperclip project move (no Sidecar refresh) -> old bundle 409, new paired backup & empty DR succeed, historical Trace preserved",
+      "pass": true,
+      "dr1Db": "wp1_dr1_1796693115154",
+      "dr2Db": "wp1_dr2_1796693151875",
+      "oldValStatus": 409,
+      "oldOnEmptyStatus": 409
+    },
+    {
+      "id": "WP1-S9-ClosedLoop",
+      "name": "Post-restore reauthorize, continue reporting, Gen-2 backup-all & Gen-2 restore-paired closed loop",
+      "pass": true,
+      "gen2Events": 5
+    },
+    {
+      "id": "WP1-S5-BrowseOnly",
+      "name": "Browse task details & workbench does not break strict idempotent retry",
+      "pass": true,
+      "restoreMode": "idempotent_retry"
+    },
+    {
+      "id": "WP1-S2-NativeTitle",
+      "name": "Native Paperclip title change (no Sidecar visit) rejected 409 on old bundle & captured in new export",
+      "pass": true,
+      "statusOnOld": 409
+    },
+    {
+      "id": "WP1-S3-NativeStatusAssignee",
+      "name": "Native Paperclip status/assignee change (no Sidecar visit) rejected 409 on old bundle & captured in new export",
+      "pass": true,
+      "statusOnOld": 409
+    },
+    {
+      "id": "WP1-S4-WorkHubPatch",
+      "name": "WorkHub PATCH /v1/issues/:id keeps authoritative state and taskMeta consistent",
+      "pass": true,
+      "taskMetaCategory": "development"
+    },
+    {
+      "id": "WP1-S6-MultiCombo",
+      "name": "Combined native + WorkHub edits restore cleanly while historical Trace retains prior projectId",
+      "pass": true,
+      "restoredEvents": 5
+    },
+    {
+      "id": "WP1-S7-PaperclipUnreachable",
+      "name": "Paperclip unreachable fails closed on formal backup and restore verification; readonly export clearly marked non-restorable",
+      "pass": true,
+      "exportStatus": 503,
+      "restoreValidateStatus": 503,
+      "unverifiedRejectedStatus": 400
+    },
+    {
+      "id": "WP1-S8-IllegalAndDriftReject",
+      "name": "Cross-company, cross-task, and PG-dump-vs-bundle drift rejected with zero writes",
+      "pass": true,
+      "crossCompanyStatus": 409,
+      "crossTaskStatus": 409
+    }
+  ],
+  "pass": true
+}

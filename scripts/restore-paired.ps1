@@ -9,6 +9,7 @@ param(
     [string]$PgUrl = "",
     [string]$Username = "owner",
     [string]$PasswordFile = $env:WORKHUB_OWNER_PASSWORD_FILE,
+    [int]$PaperclipTimeoutSeconds = 120,
     [switch]$SkipStart
 )
 
@@ -54,6 +55,9 @@ foreach ($reqFile in @($manifestPath, $bundlePath, $pgDumpPath)) {
 }
 
 $manifest = Get-Content -Raw -Encoding UTF8 -LiteralPath $manifestPath | ConvertFrom-Json
+if ($manifest.manifestVersion -and ($manifest.manifestVersion -notin @("v0.1-rc2", "v0.1-rc3"))) {
+    throw "Unsupported paired backup manifestVersion: $($manifest.manifestVersion)"
+}
 foreach ($entry in $manifest.files) {
     $fPath = Join-Path $resolvedBackupDir $entry.name
     if (-not (Test-Path -LiteralPath $fPath)) {
@@ -69,6 +73,9 @@ foreach ($entry in $manifest.files) {
 $bundleObj = Get-Content -Raw -Encoding UTF8 -LiteralPath $bundlePath | ConvertFrom-Json
 if ($bundleObj.format -notin @("aiworkhub.trace-bundle.v0.2.1-v0.1", "aiworkhub.trace-bundle.v0.2.1-r1")) {
     throw "Unsupported WorkHub bundle format: $($bundleObj.format)"
+}
+if ($bundleObj.manifest.restorable -eq $false -or ($bundleObj.manifest.exportScope -and $bundleObj.manifest.exportScope -ne "full_backup")) {
+    throw "Bundle exportScope '$($bundleObj.manifest.exportScope)' is read-only / unverified and cannot be used for paired restore."
 }
 
 # 2. Validate Safe Empty Target Directory & Port Availability (Never overwrite existing production/user state)
@@ -137,7 +144,7 @@ New-Item -ItemType Directory -Force -Path $TargetDataDir | Out-Null
 $whDbPath = Join-Path $TargetDataDir "workhub.sqlite"
 $pcHomeDir = Join-Path $TargetDataDir "paperclip-home"
 $tempPwFile = $null
-$startedServices = $false
+$startAttempted = $false
 
 try {
     if ($PasswordFile) {
@@ -151,6 +158,7 @@ try {
         throw "Failed to initialize Owner account in $whDbPath"
     }
 
+    $startAttempted = $true
     $startOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "start-workhub.ps1") `
         -InstanceId $InstanceId `
         -PaperclipPort $PaperclipPort `
@@ -158,11 +166,11 @@ try {
         -PgPort $PgPort `
         -DatabaseUrl $targetDbUrl `
         -DbPath $whDbPath `
-        -PaperclipDataDir $pcHomeDir
+        -PaperclipDataDir $pcHomeDir `
+        -PaperclipTimeoutSeconds $PaperclipTimeoutSeconds
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to start restored WorkHub / Paperclip instance ($InstanceId): $($startOut -join '; ')"
     }
-    $startedServices = $true
 
     # 6. Restore WorkHub Extension Data via Official restore-workhub.ps1 (RC-01 Step 5)
     $pwParam = if ($PasswordFile) { $PasswordFile } else { $tempPwFile }
@@ -210,13 +218,23 @@ try {
         try { Invoke-RestMethod -Method Post -Uri "$whUrl/v1/owner/logout" -Headers $headers | Out-Null } catch {}
     }
 } catch {
-    if ($startedServices) {
+    $cleanupNote = "No services launched."
+    if ($startAttempted) {
         try {
             & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "stop-workhub.ps1") `
-                -InstanceId $InstanceId -PaperclipPort $PaperclipPort -WorkHubPort $WorkHubPort -PgPort $PgPort -PaperclipDataDir $pcHomeDir | Out-Null
-        } catch {}
+                -InstanceId $InstanceId -PaperclipPort $PaperclipPort -WorkHubPort $WorkHubPort -PgPort $PgPort -DbPath $whDbPath -PaperclipDataDir $pcHomeDir | Out-Null
+            $stopCode = $LASTEXITCODE
+            $leftPorts = @(Get-NetTCPConnection -LocalPort $PaperclipPort, $WorkHubPort -State Listen -ErrorAction SilentlyContinue)
+            if ($stopCode -eq 0 -and $leftPorts.Count -eq 0) {
+                $cleanupNote = "All spawned processes cleaned up and ports ($PaperclipPort, $WorkHubPort) verified free."
+            } else {
+                $cleanupNote = "Cleanup incomplete (stopExit=$stopCode, listeningPorts=$($leftPorts.Count)). Inspect $TargetDataDir metadata before manual removal."
+            }
+        } catch {
+            $cleanupNote = "Cleanup check threw error: $($_.Exception.Message)"
+        }
     }
-    throw "Paired disaster recovery aborted safely: $($_.Exception.Message). Original database was untouched; inspect/drop '$TargetDb' and remove '$TargetDataDir' to rollback."
+    throw "Paired disaster recovery aborted safely: $($_.Exception.Message). $cleanupNote Original database was untouched; inspect/drop '$TargetDb' and remove '$TargetDataDir' only after verifying cleanup."
 } finally {
     if ($tempPwFile -and (Test-Path -LiteralPath $tempPwFile)) {
         Remove-Item -LiteralPath $tempPwFile -Force -ErrorAction SilentlyContinue

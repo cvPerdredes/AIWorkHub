@@ -742,7 +742,11 @@ export function createWorkHubServer(options = {}) {
             pcPatch.assigneeUserId = ownerAuth.paperclipUserRef || "local-board";
           }
         }
-        if (typeof body?.projectId === "string" && body.projectId.trim()) pcPatch.projectId = body.projectId.trim();
+        if (body?.projectId === null) {
+          pcPatch.projectId = null;
+        } else if (typeof body?.projectId === "string" && body.projectId.trim()) {
+          pcPatch.projectId = body.projectId.trim();
+        }
         if (typeof body?.priority === "string" && body.priority.trim()) pcPatch.priority = body.priority.trim();
         if (body?.assigneeUserId !== undefined) pcPatch.assigneeUserId = body.assigneeUserId;
 
@@ -810,7 +814,24 @@ export function createWorkHubServer(options = {}) {
 
       if (method === "GET" && pathname === "/v1/traces/export") {
         const companyId = url.searchParams.get("companyId") || undefined;
-        const bundle = service.exportTraceBundle({ companyId, nowIso });
+        const allowUnverifiedReadonly =
+          url.searchParams.get("readonly") === "1" || url.searchParams.get("unverified") === "1";
+        const result = await service.exportTraceBundle({ companyId, nowIso, allowUnverifiedReadonly });
+        if (!result.ok) {
+          sendJson(res, result.status, {
+            error: result.error,
+            ...(result.details ? { details: result.details } : {}),
+          });
+          writeSafeLog({
+            method,
+            path: pathname,
+            status: result.status,
+            outcome: result.error,
+            principalId: ownerAuth.ownerId,
+          });
+          return;
+        }
+        const bundle = result.data;
         const extra =
           url.searchParams.get("download") === "1"
             ? {
@@ -830,7 +851,7 @@ export function createWorkHubServer(options = {}) {
 
       if (method === "POST" && pathname === "/v1/traces/restore/validate") {
         const body = await readJsonBody(req, 2 * 1024 * 1024);
-        const result = service.validateRestoreBundle(body);
+        const result = await service.validateRestoreBundle(body);
         if (result.ok) {
           const { parsedEvents: _omit, metaByKey: _omitMeta, ...summary } = result.data;
           sendJson(res, 200, summary);
@@ -849,7 +870,7 @@ export function createWorkHubServer(options = {}) {
 
       if (method === "POST" && pathname === "/v1/traces/restore/apply") {
         const body = await readJsonBody(req, 2 * 1024 * 1024);
-        const result = service.applyRestoreBundle(body);
+        const result = await service.applyRestoreBundle(body);
         sendJson(res, result.status, result.ok ? result.data : { error: result.error, conflicts: result.conflicts, details: result.details });
         return;
       }
@@ -906,7 +927,13 @@ if (
   if (idx !== -1 && process.argv[idx + 1]) {
     instanceId = process.argv[idx + 1];
   }
+  const tokIdx = process.argv.indexOf("--launch-token");
+  const launchToken = tokIdx !== -1 && process.argv[tokIdx + 1] ? process.argv[tokIdx + 1] : process.env.WORKHUB_LAUNCH_TOKEN || "";
   const srv = createWorkHubServer();
   const info = await srv.start();
-  console.log(`WorkHub Extension Service [${instanceId}] listening on ${info.url} (managedMode=disabled, auth=owner_required)`);
+  console.log(
+    `WorkHub Extension Service [${instanceId}] listening on ${info.url} (managedMode=disabled, auth=owner_required${
+      launchToken ? `, launchToken=${launchToken}` : ""
+    })`
+  );
 }

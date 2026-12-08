@@ -1,0 +1,18 @@
+
+> @aiworkhub/workhub@0.1.0 test:wp2
+> node tests/wp2-lifecycle-ownership.test.mjs
+
+PASS [WP2-S1-NormalLifecycle] Normal consecutive start/stop with RUNNING/STOPPED status transitions
+PASS [WP2-S2-RepeatStop] Repeated stop-workhub.ps1 exits 0 cleanly
+PASS [WP2-S11-RestartPersistence] Stop -> restart -> task persistence verified
+PASS [WP2-S6-WrapperAbnormalExit] Wrapper kill orphan cleanup freed Paperclip, WorkHub & PG ports cleanly
+PASS [WP2-S7-StatusReaderSurvives] Independent read-only status reader inspecting paperclip-instance.json survived all stops and kept sampling
+PASS [WP2-S8-UnrelatedDataDirSurvives] Unrelated process with PaperclipDataDir and WorkHubDir in CommandLine stayed alive
+PASS [WP2-S3-RealTimeoutCleanup] Real 2s health-check timeout cleaned all processes and left 0 listeners over 8s post-return observation
+PASS [WP2-S4-DelayedChildSweep] Delayed-spawning child process caught & cleaned during abort verification window
+PASS [WP2-S5-PartialFailureRollback] Paperclip-ready / WorkHub-failed partial startup automatically rolled back Paperclip & PG
+PASS [WP2-S9-UnownedListenerRefusal] Unowned listener refused with exit 2, left alive, DEGRADED metadata retained
+PASS [WP2-S10-ExternalPgProtected] External shared PostgreSQL remained alive and queryable after stopping -DatabaseUrl instance
+
+ALL 11 WP2 LIFECYCLE & OWNERSHIP SCENARIOS PASSED!
+[EXIT_CODE=0, DURATION_MS=210319]

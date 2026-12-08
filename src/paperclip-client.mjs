@@ -5,7 +5,8 @@ export class PaperclipClient {
 
   async fetchJson(route, opts = {}) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timeoutMs = Number(opts.timeoutMs ?? 10_000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`${this.baseUrl}${route}`, {
         method: opts.method ?? "GET",

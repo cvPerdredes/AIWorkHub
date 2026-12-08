@@ -8,6 +8,8 @@ param(
 )
 
 $ErrorActionPreference = "Continue"
+. (Join-Path $PSScriptRoot "instance-lifecycle.ps1")
+
 $baseDir = Split-Path -Parent $PSScriptRoot
 if (-not $DbPath) { $DbPath = Join-Path $baseDir "data\workhub.sqlite" }
 if (-not $PaperclipDataDir) { $PaperclipDataDir = Join-Path $baseDir "data\paperclip-home" }
@@ -16,75 +18,65 @@ $whDataDir = Split-Path -Parent $DbPath
 $pidFile = Join-Path $whDataDir "workhub-server-$InstanceId.pid"
 $legacyPidFile = Join-Path $baseDir "data\workhub-server.pid"
 $metaFile = Join-Path $whDataDir "workhub-instance-$InstanceId.json"
+$serverPath = (Join-Path $baseDir "src\server.mjs")
 
-$meta = $null
-if (Test-Path -LiteralPath $metaFile) {
-    try { $meta = Get-Content -Raw -Encoding UTF8 -LiteralPath $metaFile | ConvertFrom-Json } catch {}
-}
+$meta = Read-InstanceMetadata -Path $metaFile
 
 $effWhPort = if ($PSBoundParameters.ContainsKey("WorkHubPort")) { $WorkHubPort } elseif ($meta -and $meta.workhubPort) { [int]$meta.workhubPort } else { $WorkHubPort }
 $effPcPort = if ($PSBoundParameters.ContainsKey("PaperclipPort")) { $PaperclipPort } elseif ($meta -and $meta.paperclipPort) { [int]$meta.paperclipPort } else { $PaperclipPort }
 $effPgPort = if ($PSBoundParameters.ContainsKey("PgPort")) { $PgPort } elseif ($meta -and $meta.pgPort) { [int]$meta.pgPort } else { $PgPort }
 $effPcDataDir = if ($PSBoundParameters.ContainsKey("PaperclipDataDir")) { $PaperclipDataDir } elseif ($meta -and $meta.paperclipDataDir) { [string]$meta.paperclipDataDir } else { $PaperclipDataDir }
+$effLaunchToken = if ($meta -and $meta.launchToken) { [string]$meta.launchToken } else { "" }
 
-$allProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-$procById = @{}
-foreach ($p in $allProcs) { $procById[[int]$p.ProcessId] = $p }
-
-$verifiedWhPids = New-Object System.Collections.Generic.HashSet[int]
-
-if ($meta -and $meta.workhubPid -and $procById.ContainsKey([int]$meta.workhubPid)) {
-    $wp = $procById[[int]$meta.workhubPid]
-    $dateOk = (-not $meta.creationDate) -or (-not $wp.CreationDate) -or ($wp.CreationDate.ToUniversalTime().ToString("o") -eq [string]$meta.creationDate)
-    $exeOk = (-not $meta.executablePath) -or (-not $wp.ExecutablePath) -or ($wp.ExecutablePath.ToLowerInvariant() -eq ([string]$meta.executablePath).ToLowerInvariant())
-    if ($dateOk -and $exeOk) {
-        [void]$verifiedWhPids.Add([int]$wp.ProcessId)
-    }
+if ($meta) {
+    $meta.lifecycleState = "STOPPING"
+    Write-InstanceMetadata -Path $metaFile -Data $meta
 }
 
-$escInst = [regex]::Escape($InstanceId)
-$escServer = [regex]::Escape((Join-Path $baseDir "src\server.mjs"))
-foreach ($p in $allProcs) {
-    if ([int]$p.ProcessId -eq $PID -or $p.Name -eq "powershell.exe" -or $p.Name -eq "pwsh.exe") { continue }
-    $cl = [string]$p.CommandLine
-    if (-not $cl) { continue }
-    if ($cl -match "(?i)$escServer" -and $cl -match "(?i)--instance-id\s+['`"]?$escInst(['`"\s]|$)") {
-        [void]$verifiedWhPids.Add([int]$p.ProcessId)
-    }
-}
-if ($meta -and $meta.wrapperPid -and $procById.ContainsKey([int]$meta.wrapperPid)) {
-    [void]$verifiedWhPids.Add([int]$meta.wrapperPid)
-}
+$pm = Get-ProcessMap
+$verifiedWhPids = Get-VerifiedWorkHubOwnedPids `
+    -Meta $meta `
+    -InstanceId $InstanceId `
+    -LaunchToken $effLaunchToken `
+    -ServerScriptPath $serverPath `
+    -ProcList $pm.All `
+    -ProcById $pm.ById
 
+# Bounded legacy pidFile fallback (never kills arbitrary processes)
 if ($verifiedWhPids.Count -eq 0 -and (Test-Path -LiteralPath $pidFile)) {
     $rawPid = (Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($rawPid -and ($rawPid -match '^\d+$') -and $procById.ContainsKey([int]$rawPid)) {
-        $fp = $procById[[int]$rawPid]
+    if ($rawPid -and ($rawPid -match '^\d+$') -and $pm.ById.ContainsKey([int]$rawPid)) {
+        $fp = $pm.ById[[int]$rawPid]
         if ($fp.CommandLine -and $fp.CommandLine -match 'server\.mjs') {
             [void]$verifiedWhPids.Add([int]$fp.ProcessId)
+            Add-VerifiedDescendants -SeedPids $verifiedWhPids -ProcList $pm.All -ProcById $pm.ById
         }
     }
 }
 if ($verifiedWhPids.Count -eq 0 -and $InstanceId -eq "default" -and (Test-Path -LiteralPath $legacyPidFile)) {
     $rawPid = (Get-Content -LiteralPath $legacyPidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if ($rawPid -and ($rawPid -match '^\d+$') -and $procById.ContainsKey([int]$rawPid)) {
-        $fp = $procById[[int]$rawPid]
+    if ($rawPid -and ($rawPid -match '^\d+$') -and $pm.ById.ContainsKey([int]$rawPid)) {
+        $fp = $pm.ById[[int]$rawPid]
         if ($fp.CommandLine -and $fp.CommandLine -match 'server\.mjs') {
             [void]$verifiedWhPids.Add([int]$fp.ProcessId)
+            Add-VerifiedDescendants -SeedPids $verifiedWhPids -ProcList $pm.All -ProcById $pm.ById
         }
     }
 }
 
-foreach ($whPid in $verifiedWhPids) {
-    Write-Output "Stopping verified WorkHub [$InstanceId] process PID=$whPid"
-    & taskkill /PID $whPid /T /F 2>&1 | Out-Null
-}
+$stoppedWh = Stop-VerifiedPidSet -PidSet $verifiedWhPids -ProcById $pm.ById -Label "WorkHub [$InstanceId]"
 
-Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath $metaFile -Force -ErrorAction SilentlyContinue
-if ($InstanceId -eq "default") {
-    Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
+$whReacquire = {
+    param($pmNow)
+    return (Get-VerifiedWorkHubOwnedPids `
+        -Meta $meta `
+        -InstanceId $InstanceId `
+        -LaunchToken $effLaunchToken `
+        -ServerScriptPath $serverPath `
+        -ProcList $pmNow.All `
+        -ProcById $pmNow.ById)
 }
+$whVerify = Invoke-PostStopVerification -CheckPorts @($effWhPort) -ReacquireOwned $whReacquire -SettleRounds 6 -SettleMs 300 -Label "WorkHub [$InstanceId]"
 
 # Stop owned Paperclip instance cleanly
 $stopPcArgs = @(
@@ -100,22 +92,65 @@ if ($PSBoundParameters.ContainsKey("PgPort")) {
 & powershell @stopPcArgs
 $pcExit = $LASTEXITCODE
 
-$whStill = @()
-for ($w = 0; $w -lt 16; $w++) {
-    $whStill = @(Get-NetTCPConnection -LocalPort $effWhPort -State Listen -ErrorAction SilentlyContinue)
-    if ($whStill.Count -eq 0) { break }
-    Start-Sleep -Milliseconds 300
-}
+if (-not $whVerify.clean) {
+    if (-not $meta) {
+        $meta = [pscustomobject]@{
+            schemaVersion = "v0.1-rc3"
+            lifecycleState = "DEGRADED"
+            instanceId = $InstanceId
+            launchToken = $effLaunchToken
+            workhubPort = $effWhPort
+            paperclipPort = $effPcPort
+            pgPort = $effPgPort
+            dbPath = $DbPath
+            paperclipDataDir = $effPcDataDir
+        }
+    } else {
+        $meta.lifecycleState = "DEGRADED"
+    }
+    $meta | Add-Member -NotePropertyName "cleanupResult" -NotePropertyValue ([pscustomobject]@{
+        stoppedWorkHubPids = @($stoppedWh)
+        lateStartersCaught = @($whVerify.lateStartersCaught)
+        remainingOwnedPids = @($whVerify.remainingOwnedPids)
+        unownedListeners = @($whVerify.unownedListeners)
+        paperclipStopExit = $pcExit
+    }) -Force
+    $meta | Add-Member -NotePropertyName "remediationHint" -NotePropertyValue "Port $effWhPort remained held by an unowned listener or residual process. Metadata preserved at $metaFile." -Force
+    Write-InstanceMetadata -Path $metaFile -Data $meta
 
-if ($whStill.Count -gt 0) {
-    $allNow = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-    $lp = $allNow | Where-Object { [int]$_.ProcessId -eq [int]$whStill[0].OwningProcess } | Select-Object -First 1
-    Write-Output "REFUSING_TO_KILL_UNOWNED_LISTENER: Port $effWhPort is still held by PID=$($whStill[0].OwningProcess) Name=$(if ($lp) { $lp.Name } else { 'unknown' }) Path=$(if ($lp) { $lp.ExecutablePath } else { 'unknown' })."
+    if ($whVerify.unownedListeners.Count -gt 0) {
+        $u = $whVerify.unownedListeners[0]
+        Write-Output "REFUSING_TO_KILL_UNOWNED_LISTENER: Port $($u.port) is still held by PID=$($u.pid) Name=$($u.name) Path=$($u.executablePath)."
+    } else {
+        Write-Output "DEGRADED_STOP_INCOMPLETE: Residual WorkHub processes remain on port $effWhPort."
+    }
     exit 2
 }
 
 if ($pcExit -ne 0) {
+    if ($meta) {
+        $meta.lifecycleState = "DEGRADED"
+        $meta | Add-Member -NotePropertyName "remediationHint" -NotePropertyValue "Paperclip stop returned exit=$pcExit. Check $effPcDataDir\paperclip-instance.json." -Force
+        Write-InstanceMetadata -Path $metaFile -Data $meta
+    }
     exit $pcExit
+}
+
+Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+if ($InstanceId -eq "default") {
+    Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
+}
+if ($meta) {
+    $meta.lifecycleState = "STOPPED"
+    $meta.workhubPid = $null
+    $meta.wrapperPid = $null
+    $meta | Add-Member -NotePropertyName "stoppedAt" -NotePropertyValue ((Get-Date).ToUniversalTime().ToString("o")) -Force
+    $meta | Add-Member -NotePropertyName "cleanupResult" -NotePropertyValue ([pscustomobject]@{
+        stoppedWorkHubPids = @($stoppedWh)
+        lateStartersCaught = @($whVerify.lateStartersCaught)
+        clean = $true
+    }) -Force
+    Write-InstanceMetadata -Path $metaFile -Data $meta
 }
 
 Write-Output "WorkHub [$InstanceId] ($effWhPort) and Paperclip ($effPcPort) stopped cleanly."

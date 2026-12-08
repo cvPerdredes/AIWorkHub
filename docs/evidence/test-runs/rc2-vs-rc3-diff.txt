@@ -1,0 +1,92 @@
+=== git diff --name-status v0.1-rc2..HEAD ===
+M	docs/ASTRA_ACCEPTANCE_HANDOFF.md
+M	docs/BACKUP_AND_RESTORE.md
+A	docs/RC3_GATE_CLOSURE_MATRIX.md
+A	docs/RC3_REGRESSION_REPORT.md
+A	docs/RC3_REMEDIATION_SUMMARY.md
+M	docs/USER_GUIDE.md
+M	docs/V01_BACKLOG.md
+M	docs/evidence/antigravity-active-reporting.json
+M	docs/evidence/rc2-remediation-report.json
+A	docs/evidence/test-runs/test-e2e.txt
+A	docs/evidence/test-runs/test-integration.txt
+A	docs/evidence/test-runs/test-invariants.txt
+A	docs/evidence/test-runs/test-r1.txt
+A	docs/evidence/test-runs/test-r2.txt
+A	docs/evidence/test-runs/test-rc2.txt
+A	docs/evidence/test-runs/test-trace.txt
+A	docs/evidence/test-runs/test-wp1.txt
+A	docs/evidence/test-runs/test-wp2.txt
+A	docs/evidence/wp1-consistency-report.json
+A	docs/evidence/wp2-lifecycle-report.json
+M	docs/screenshots/v01-agents-tools.png
+M	docs/screenshots/v01-dashboard.png
+M	docs/screenshots/v01-inbox-approval.png
+M	docs/screenshots/v01-projects-tasks.png
+M	docs/screenshots/v01-timeline-backup.png
+M	docs/v01-e2e-report.json
+M	package.json
+M	scripts/backup-all.ps1
+M	scripts/backup-paperclip-pg.mjs
+M	scripts/build-v01-review-pack.ps1
+A	scripts/instance-lifecycle.ps1
+M	scripts/restore-paired.ps1
+M	scripts/start-paperclip-nonadmin.ps1
+M	scripts/start-workhub.ps1
+M	scripts/status-workhub.ps1
+M	scripts/stop-paperclip.ps1
+M	scripts/stop-workhub.ps1
+A	src/authoritative-sync.mjs
+M	src/paperclip-client.mjs
+M	src/server.mjs
+M	src/service.mjs
+M	tests/rc2-remediation.test.mjs
+A	tests/wp1-authoritative-consistency.test.mjs
+A	tests/wp2-lifecycle-ownership.test.mjs
+
+=== git diff --stat v0.1-rc2..HEAD ===
+ docs/ASTRA_ACCEPTANCE_HANDOFF.md                |  35 +-
+ docs/BACKUP_AND_RESTORE.md                      |  54 +-
+ docs/RC3_GATE_CLOSURE_MATRIX.md                 |  46 ++
+ docs/RC3_REGRESSION_REPORT.md                   |  35 +
+ docs/RC3_REMEDIATION_SUMMARY.md                 |  60 ++
+ docs/USER_GUIDE.md                              |  32 +-
+ docs/V01_BACKLOG.md                             |  21 +-
+ docs/evidence/antigravity-active-reporting.json |  30 +-
+ docs/evidence/rc2-remediation-report.json       |   6 +-
+ docs/evidence/test-runs/test-e2e.txt            |  69 ++
+ docs/evidence/test-runs/test-integration.txt    |  17 +
+ docs/evidence/test-runs/test-invariants.txt     |  26 +
+ docs/evidence/test-runs/test-r1.txt             |  21 +
+ docs/evidence/test-runs/test-r2.txt             |  21 +
+ docs/evidence/test-runs/test-rc2.txt            |  10 +
+ docs/evidence/test-runs/test-trace.txt          |   7 +
+ docs/evidence/test-runs/test-wp1.txt            |  16 +
+ docs/evidence/test-runs/test-wp2.txt            |  18 +
+ docs/evidence/wp1-consistency-report.json       |  76 +++
+ docs/evidence/wp2-lifecycle-report.json         |  94 +++
+ docs/screenshots/v01-agents-tools.png           | Bin 69462 -> 69723 bytes
+ docs/screenshots/v01-dashboard.png              | Bin 638262 -> 994373 bytes
+ docs/screenshots/v01-inbox-approval.png         | Bin 65265 -> 65916 bytes
+ docs/screenshots/v01-projects-tasks.png         | Bin 139907 -> 139856 bytes
+ docs/screenshots/v01-timeline-backup.png        | Bin 133457 -> 131700 bytes
+ docs/v01-e2e-report.json                        |  30 +-
+ package.json                                    |   2 +
+ scripts/backup-all.ps1                          |  61 +-
+ scripts/backup-paperclip-pg.mjs                 | 232 +++++--
+ scripts/build-v01-review-pack.ps1               |  25 +-
+ scripts/instance-lifecycle.ps1                  | 394 +++++++++++
+ scripts/restore-paired.ps1                      |  32 +-
+ scripts/start-paperclip-nonadmin.ps1            | 280 +++++---
+ scripts/start-workhub.ps1                       | 309 ++++++---
+ scripts/status-workhub.ps1                      |  26 +-
+ scripts/stop-paperclip.ps1                      | 244 +++----
+ scripts/stop-workhub.ps1                        | 143 ++--
+ src/authoritative-sync.mjs                      | 196 ++++++
+ src/paperclip-client.mjs                        |   3 +-
+ src/server.mjs                                  |  37 +-
+ src/service.mjs                                 | 352 ++++++++--
+ tests/rc2-remediation.test.mjs                  |   2 +-
+ tests/wp1-authoritative-consistency.test.mjs    | 847 ++++++++++++++++++++++++
+ tests/wp2-lifecycle-ownership.test.mjs          | 702 ++++++++++++++++++++
+ 44 files changed, 3983 insertions(+), 628 deletions(-)

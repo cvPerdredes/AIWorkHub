@@ -4,7 +4,10 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { compareAuthoritativeIssueToTaskMapping, normalizeTaskSnapshotBusinessFacts } from "../src/authoritative-sync.mjs";
+import { canonicalStringify } from "../src/trace-validator.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PAPERCLIP_ROOT =
@@ -58,6 +61,83 @@ function assertSafeTargetDbName(dbName) {
   const forbidden = new Set(["paperclip", "postgres", "template0", "template1"]);
   assert.ok(!forbidden.has(trimmed), `Refusing to target reserved/default database "${trimmed}". Use a new empty database name.`);
   return trimmed;
+}
+
+async function evaluateAssociation(sql, bundle, targetDb) {
+  const taskMappings = Array.isArray(bundle.taskMappings) ? bundle.taskMappings : [];
+  const missingIssues = [];
+  const mismatchedCompanies = [];
+  const mismatchedProjects = [];
+  const mismatchedTasks = [];
+  const matched = [];
+  const companyIds = new Set();
+
+  for (const m of taskMappings) {
+    companyIds.add(m.company_id);
+    const rows = await sql`
+      SELECT i.id, i.identifier, i.title, i.description, i.status, i.assignee_user_id,
+             i.company_id, i.project_id,
+             p.name AS project_name, c.name AS company_name
+      FROM issues i
+      JOIN companies c ON c.id = i.company_id
+      LEFT JOIN projects p ON p.id = i.project_id AND p.company_id = i.company_id
+      WHERE i.id = ${m.issue_id}
+    `;
+    if (rows.length === 0) {
+      missingIssues.push(m.issue_id);
+      continue;
+    }
+    const row = rows[0];
+    const cmp = compareAuthoritativeIssueToTaskMapping(row, m);
+    if (!cmp.match) {
+      mismatchedTasks.push({ issueId: m.issue_id, diffs: cmp.diffs });
+    }
+    if (row.company_id !== m.company_id) {
+      mismatchedCompanies.push({ issueId: m.issue_id, bundleCompany: m.company_id, pgCompany: row.company_id });
+    }
+    const bundleProjectNorm = m.project_id && m.project_id !== "unassigned" ? m.project_id : null;
+    const pgProjectNorm = row.project_id ?? null;
+    if (bundleProjectNorm !== pgProjectNorm) {
+      mismatchedProjects.push({ issueId: m.issue_id, bundleProject: m.project_id, pgProject: row.project_id });
+    }
+    matched.push({
+      issueId: row.id,
+      identifier: row.identifier,
+      title: row.title,
+      status: row.status,
+      assigneeUserId: row.assignee_user_id ?? null,
+      companyId: row.company_id,
+      companyName: row.company_name,
+      projectId: row.project_id,
+      projectName: row.project_name,
+    });
+  }
+
+  let heartbeatRuns = 0;
+  for (const cid of companyIds) {
+    const [hb] = await sql`SELECT count(*)::int AS cnt FROM heartbeat_runs WHERE company_id = ${cid}`;
+    heartbeatRuns += hb.cnt;
+  }
+
+  const ok =
+    missingIssues.length === 0 &&
+    mismatchedCompanies.length === 0 &&
+    mismatchedProjects.length === 0 &&
+    mismatchedTasks.length === 0;
+  return {
+    ok,
+    targetDatabase: targetDb,
+    verifiedTasksCount: ok ? matched.length : 0,
+    totalBundleTasks: taskMappings.length,
+    bundleSessionsCount: Array.isArray(bundle.sessions) ? bundle.sessions.length : 0,
+    bundleEventsCount: bundle.manifest?.eventCount ?? 0,
+    heartbeatRunsForBundleCompanies: heartbeatRuns,
+    missingIssues,
+    mismatchedCompanies,
+    mismatchedProjects,
+    mismatchedTasks,
+    matchedTasks: matched,
+  };
 }
 
 if (mode === "--backup") {
@@ -218,78 +298,108 @@ if (mode === "--backup") {
 
   const sql = postgres(targetUrl.toString(), { max: 1, connect_timeout: 10 });
   try {
-    const taskMappings = Array.isArray(bundle.taskMappings) ? bundle.taskMappings : [];
-    const missingIssues = [];
-    const mismatchedCompanies = [];
-    const mismatchedProjects = [];
-    const matched = [];
-    const companyIds = new Set();
-
-    for (const m of taskMappings) {
-      companyIds.add(m.company_id);
-      const rows = await sql`
-        SELECT i.id, i.identifier, i.title, i.company_id, i.project_id,
-               p.name AS project_name, c.name AS company_name
-        FROM issues i
-        JOIN companies c ON c.id = i.company_id
-        LEFT JOIN projects p ON p.id = i.project_id AND p.company_id = i.company_id
-        WHERE i.id = ${m.issue_id}
-      `;
-      if (rows.length === 0) {
-        missingIssues.push(m.issue_id);
-        continue;
-      }
-      const row = rows[0];
-      if (row.company_id !== m.company_id) {
-        mismatchedCompanies.push({ issueId: m.issue_id, bundleCompany: m.company_id, pgCompany: row.company_id });
-      }
-      if (m.project_id && m.project_id !== "unassigned" && row.project_id !== m.project_id) {
-        mismatchedProjects.push({ issueId: m.issue_id, bundleProject: m.project_id, pgProject: row.project_id });
-      }
-      matched.push({
-        issueId: row.id,
-        identifier: row.identifier,
-        title: row.title,
-        companyId: row.company_id,
-        companyName: row.company_name,
-        projectId: row.project_id,
-        projectName: row.project_name,
-      });
-    }
-
-    let heartbeatRuns = 0;
-    for (const cid of companyIds) {
-      const [hb] = await sql`SELECT count(*)::int AS cnt FROM heartbeat_runs WHERE company_id = ${cid}`;
-      heartbeatRuns += hb.cnt;
-    }
-
-    const ok = missingIssues.length === 0 && mismatchedCompanies.length === 0 && mismatchedProjects.length === 0;
-    const summary = {
-      ok,
-      targetDatabase: targetDb,
-      verifiedTasksCount: matched.length,
-      totalBundleTasks: taskMappings.length,
-      bundleSessionsCount: Array.isArray(bundle.sessions) ? bundle.sessions.length : 0,
-      bundleEventsCount: bundle.manifest?.eventCount ?? 0,
-      heartbeatRunsForBundleCompanies: heartbeatRuns,
-      missingIssues,
-      mismatchedCompanies,
-      mismatchedProjects,
-      matchedTasks: matched,
-    };
+    const summary = await evaluateAssociation(sql, bundle, targetDb);
     console.log(JSON.stringify(summary, null, 2));
-    if (!ok) {
+    if (!summary.ok) {
       process.exit(1);
     }
   } finally {
     await sql.end();
+  }
+} else if (mode === "--verify-paired-backup") {
+  const backupFile = path.resolve(positional[0] ?? opts.backup ?? "");
+  assert.ok(backupFile && existsSync(backupFile), `Backup file missing: ${backupFile}`);
+  const bundleFile = path.resolve(String(opts.bundle ?? ""));
+  assert.ok(bundleFile && existsSync(bundleFile), `Bundle file missing: ${bundleFile}`);
+  const sqliteFile = opts.sqlite ? path.resolve(String(opts.sqlite)) : null;
+  if (sqliteFile) {
+    assert.ok(existsSync(sqliteFile), `SQLite backup missing: ${sqliteFile}`);
+  }
+  const bundle = JSON.parse(readFileSync(bundleFile, "utf8"));
+  if (bundle.manifest?.restorable !== true || bundle.manifest?.exportScope !== "full_backup") {
+    console.error("Refusing non-restorable or unverified bundle in --verify-paired-backup");
+    process.exit(1);
+  }
+  const baseConnStr = resolveBaseConnStr();
+  const tempDbName = `paperclip_pair_verify_${Date.now()}`;
+  const adminUrl = new URL(baseConnStr);
+  adminUrl.pathname = "/postgres";
+  const restoreUrl = new URL(baseConnStr);
+  restoreUrl.pathname = `/${tempDbName}`;
+
+  const adminSql = postgres(adminUrl.toString(), { max: 1, connect_timeout: 10 });
+  try {
+    await adminSql.unsafe(`CREATE DATABASE "${tempDbName}"`);
+    await backupLib.runDatabaseRestore({
+      connectionString: restoreUrl.toString(),
+      backupFile,
+      connectTimeoutSeconds: 15,
+    });
+    const sql = postgres(restoreUrl.toString(), { max: 1, connect_timeout: 10 });
+    try {
+      const assoc = await evaluateAssociation(sql, bundle, tempDbName);
+      const sqliteMismatches = [];
+      if (sqliteFile) {
+        const sdb = new DatabaseSync(sqliteFile, { readOnly: true });
+        try {
+          const evCnt = sdb.prepare("SELECT count(*) AS cnt FROM trace_events").get().cnt;
+          if (evCnt !== (bundle.manifest?.eventCount ?? 0)) {
+            sqliteMismatches.push(`SQLite trace_events count (${evCnt}) != bundle eventCount (${bundle.manifest?.eventCount ?? 0})`);
+          }
+          const snapRows = sdb.prepare("SELECT * FROM task_snapshots ORDER BY issue_id ASC").all();
+          const snapMap = new Map(snapRows.map((r) => [r.issue_id, r]));
+          if (snapRows.length !== bundle.taskMappings.length) {
+            sqliteMismatches.push(
+              `SQLite task_snapshots count (${snapRows.length}) != bundle taskMappings count (${bundle.taskMappings.length})`
+            );
+          } else {
+            for (const tm of bundle.taskMappings) {
+              const sRow = snapMap.get(tm.issue_id);
+              if (
+                !sRow ||
+                canonicalStringify(normalizeTaskSnapshotBusinessFacts(sRow)) !==
+                  canonicalStringify(normalizeTaskSnapshotBusinessFacts(tm))
+              ) {
+                sqliteMismatches.push(`SQLite task_snapshots business facts differ for issue ${tm.issue_id}`);
+              }
+            }
+          }
+        } finally {
+          sdb.close();
+        }
+      }
+      const overallOk = assoc.ok && sqliteMismatches.length === 0;
+      const summary = {
+        ...assoc,
+        ok: overallOk,
+        pairedVerification: true,
+        sqliteChecked: Boolean(sqliteFile),
+        sqliteMismatches,
+      };
+      console.log(JSON.stringify(summary, null, 2));
+      if (!overallOk) {
+        process.exit(1);
+      }
+    } finally {
+      await sql.end();
+    }
+  } finally {
+    try {
+      await adminSql.unsafe(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '${tempDbName}' AND pid <> pg_backend_pid()`
+      );
+      await adminSql.unsafe(`DROP DATABASE IF EXISTS "${tempDbName}"`);
+    } finally {
+      await adminSql.end();
+    }
   }
 } else {
   console.error(
     "Usage: node backup-paperclip-pg.mjs --backup <out.sql.gz> [--pg-port <port> | --pg-url <url>]\n" +
       "       node backup-paperclip-pg.mjs --restore-check <in.sql.gz> [--pg-port <port> | --pg-url <url>]\n" +
       "       node backup-paperclip-pg.mjs --restore-persistent <in.sql.gz> --target-db <db> [--pg-port <port> | --pg-url <url>]\n" +
-      "       node backup-paperclip-pg.mjs --verify-association --target-db <db> --bundle <workhub-bundle.json> [--pg-port <port> | --pg-url <url>]"
+      "       node backup-paperclip-pg.mjs --verify-association --target-db <db> --bundle <workhub-bundle.json> [--pg-port <port> | --pg-url <url>]\n" +
+      "       node backup-paperclip-pg.mjs --verify-paired-backup <in.sql.gz> --bundle <workhub-bundle.json> [--sqlite <snap.sqlite>] [--pg-port <port> | --pg-url <url>]"
   );
   process.exit(2);
 }

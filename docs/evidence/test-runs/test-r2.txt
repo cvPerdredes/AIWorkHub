@@ -1,0 +1,21 @@
+
+> @aiworkhub/workhub@0.1.0 test:r2
+> node tests/r2-remediation.test.mjs
+
+PASS [P1-01-NoCookie-MemoryBearer-Accepted] loginCookie=null, cookieOnly=401, bearerMe=200
+PASS [P1-01-Bidirectional-Token-Role-Isolation] ownerOnExt=403, extOnOwner=403, extViaHeader=403
+PASS [P1-01-Owner-Expiry-And-Explicit-Revoke] expired=401, afterRevoke=401
+PASS [P1-02-T08-Artifact-Label-Tamper] validate=409, apply=409
+PASS [P1-02-Artifact-Sha256-And-Basis-Tamper] validate=409, apply=409
+PASS [P1-02-Publisher-Ownership-Tamper] validate=409, apply=409
+PASS [P1-02-T09-Aggregate-ProjectionFlag-Tamper] validate=409, apply=409
+PASS [P1-02-T13-Dangling-RoleBinding-Ref] validate=409, apply=409
+PASS [P1-02-Duplicate-Business-Key] validate=400, apply=400
+PASS [P1-02-Intact-FullBackup-Preflight-And-Restore] inserted=7
+PASS [P1-03-T10-Identical-Repeat-ZeroWrites] status=200, inserted=0
+PASS [P1-03-T11-Reject-NonEmpty-Incremental-Merge] earlyThenLate=409, lateThenEarly=409
+PASS [P1-03-T12-CompanyScoped-ReadOnly-Rejected] validate=400, apply=400
+PASS [P1-03-Sparse-ClosedLoop-Monotonic-Seq-Reexport] seqs=[1,5,6,7]
+
+ALL 14 P1-01/02/03 R2 REMEDIATION CASES PASSED! (Paperclip heartbeat delta=0)
+[EXIT_CODE=0, DURATION_MS=2092]

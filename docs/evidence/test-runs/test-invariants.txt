@@ -1,0 +1,26 @@
+
+> @aiworkhub/workhub@0.1.0 test:invariants
+> node tests/v01a-restore-invariants.test.mjs
+
+PASS [T01-missing-artifact]
+PASS [T02-cross-task]
+PASS [T03-duplicate-version]
+PASS [T04-unowned-run]
+PASS [T05-terminal-transition]
+PASS [T06-late-terminal]
+PASS [T07-interrupted-restore]
+PASS [T08-identity-preflight]
+PASS [T09-aggregate-flag-preflight]
+PASS [T10-identical-repeat]
+PASS [T11-two-normal-backups]
+PASS [T12-scoped-backup]
+PASS [T13-role-reference-preflight]
+PASS [R2-full-roundtrip]
+PASS [R2-01-Normal-Issue-Transfer-Restore-And-Roundtrip]
+PASS [R2-02-Company-Scoped-Event-Key-And-PostRestore-Semantics]
+PASS [A3-Legacy-R1-Bundle-Backward-Compat]
+PASS [A3-Cross-Company-Reference-Still-Rejected]
+PASS [A3-Combinatorial-Full-Closed-Loop]
+
+ALL 19 V0.1-A INVARIANT CASES PASSED! (Paperclip heartbeat delta=0)
+[EXIT_CODE=0, DURATION_MS=3665]

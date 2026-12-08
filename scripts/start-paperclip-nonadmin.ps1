@@ -12,6 +12,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot "instance-lifecycle.ps1")
+
 $baseDir = Split-Path -Parent $PSScriptRoot
 if (-not $DataDir) { $DataDir = Join-Path $baseDir "data\paperclip-home" }
 if (-not $PaperclipDir) {
@@ -23,6 +25,8 @@ New-Item -ItemType Directory -Force -Path $logDir, $DataDir | Out-Null
 $resolvedDataDir = (Resolve-Path -LiteralPath $DataDir).Path.TrimEnd('\')
 $pidFile = Join-Path $resolvedDataDir "paperclip-server.pid"
 $metaFile = Join-Path $resolvedDataDir "paperclip-instance.json"
+$legacyPidFile = Join-Path $baseDir "data\paperclip-server.pid"
+$isDefaultDataDir = ((Join-Path $baseDir "data\paperclip-home").TrimEnd('\').ToLowerInvariant() -eq $resolvedDataDir.ToLowerInvariant())
 
 $outLog = Join-Path $logDir "$LogPrefix-$InstanceId.out.log"
 $errLog = Join-Path $logDir "$LogPrefix-$InstanceId.err.log"
@@ -40,6 +44,8 @@ $busyHttp = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction S
 if ($busyHttp.Count -gt 0) {
     throw "Port $Port is already listening (PID=$($busyHttp[0].OwningProcess)). Refusing to start Paperclip instance '$InstanceId'."
 }
+
+$launchToken = "whrun_" + [guid]::NewGuid().ToString("N")
 
 # Clear model API keys & DATABASE_URL in current process so child does not inherit unwanted keys
 foreach ($varName in @("DATABASE_URL", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY")) {
@@ -61,6 +67,7 @@ $env:PAPERCLIP_UI_DEV_MIDDLEWARE = "true"
 $env:HEARTBEAT_SCHEDULER_ENABLED = "false"
 $env:PAPERCLIP_RUNNER_BINARY = "disabled-in-phase05b-external-mode"
 $env:WORKHUB_INSTANCE_ID = $InstanceId
+$env:WORKHUB_LAUNCH_TOKEN = $launchToken
 if ($usesExternalDb) {
     $env:DATABASE_URL = $DatabaseUrl
 } else {
@@ -139,108 +146,218 @@ if (-not ("SaferLauncher" -as [type])) {
     Add-Type -TypeDefinition $cs
 }
 
-# Embed explicit WORKHUB_INSTANCE_ID in CommandLine for unambiguous RC-03 ownership attribution
-$cmd = "cmd.exe /c `"set WORKHUB_INSTANCE_ID=$InstanceId&& npx --yes pnpm@9.15.4 --filter @paperclipai/server dev > `"$outLog`" 2> `"$errLog`"`""
+# Pre-register STARTING metadata before spawning so abnormal abort always has an ownership base record
+$startedAtIso = (Get-Date).ToUniversalTime().ToString("o")
+$instanceMeta = [pscustomobject]@{
+    schemaVersion = "v0.1-rc3"
+    lifecycleState = "STARTING"
+    instanceId = $InstanceId
+    launchToken = $launchToken
+    dataDir = $resolvedDataDir
+    paperclipDir = $PaperclipDir
+    port = $Port
+    pgPort = $PgPort
+    usesExternalDatabaseUrl = $usesExternalDb
+    startedAt = $startedAtIso
+    rootPid = $null
+    rootCreationDate = $null
+    rootExecutablePath = $null
+    ownedProcesses = @()
+}
+Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
+
+# Embed explicit WORKHUB_INSTANCE_ID & WORKHUB_LAUNCH_TOKEN in CommandLine for strict RC-03 ownership attribution
+$cmd = "cmd.exe /c `"set WORKHUB_INSTANCE_ID=$InstanceId&& set WORKHUB_LAUNCH_TOKEN=$launchToken&& npx --yes pnpm@9.15.4 --filter @paperclipai/server dev > `"$outLog`" 2> `"$errLog`"`""
 $launchedPid = [SaferLauncher]::LaunchDetached($cmd, $PaperclipDir)
 if ($usesExternalDb) {
     Remove-Item Env:DATABASE_URL -ErrorAction SilentlyContinue
 }
+Remove-Item Env:WORKHUB_LAUNCH_TOKEN -ErrorAction SilentlyContinue
+
 Set-Content -LiteralPath $pidFile -Value "$launchedPid" -Encoding ascii
-# Also mirror to legacy data\paperclip-server.pid for backwards compat when using default DataDir
-$legacyPidFile = Join-Path $baseDir "data\paperclip-server.pid"
-if ((Join-Path $baseDir "data\paperclip-home").TrimEnd('\').ToLowerInvariant() -eq $resolvedDataDir.ToLowerInvariant()) {
+if ($isDefaultDataDir) {
     Set-Content -LiteralPath $legacyPidFile -Value "$launchedPid" -Encoding ascii
 }
 
-Write-Output "Launched non-admin Paperclip [$InstanceId] wrapper PID=$launchedPid; polling http://127.0.0.1:$Port/api/health ..."
+$pmInit = Get-ProcessMap
+$rootProcInit = $pmInit.ById[[int]$launchedPid]
+$instanceMeta.rootPid = [int]$launchedPid
+$instanceMeta.rootCreationDate = if ($rootProcInit -and $rootProcInit.CreationDate) { $rootProcInit.CreationDate.ToUniversalTime().ToString("o") } else { $null }
+$instanceMeta.rootExecutablePath = if ($rootProcInit) { $rootProcInit.ExecutablePath } else { $null }
+$ownedSetInit = New-Object System.Collections.Generic.HashSet[int]
+[void]$ownedSetInit.Add([int]$launchedPid)
+$trackedByPid = @{}
+foreach ($rec in (ConvertTo-OwnedProcessRecords -PidSet $ownedSetInit -ProcById $pmInit.ById)) {
+    $trackedByPid[[int]$rec.pid] = $rec
+}
+$instanceMeta.ownedProcesses = @($trackedByPid.Values)
+Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
 
-$deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+Write-Output "Launched non-admin Paperclip [$InstanceId] wrapper PID=$launchedPid (launchToken=$launchToken); polling http://127.0.0.1:$Port/api/health ..."
+
+$startWall = Get-Date
+$deadline = $startWall.AddSeconds($TimeoutSeconds)
 $healthUrl = "http://127.0.0.1:$Port/api/health"
 $ready = $false
 $lastStatus = $null
+$failureReason = $null
+$actualPgPort = $PgPort
 
 while ((Get-Date) -lt $deadline) {
     try {
-        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 3
+        $resp = Invoke-RestMethod -Uri $healthUrl -Method Get -TimeoutSec 2
         if ($resp.status -eq "ok") {
             $ready = $true
             $lastStatus = $resp
             break
         }
-    } catch {
-        Start-Sleep -Milliseconds 1500
+    } catch {}
+
+    # Incrementally fingerprint spawned descendants during STARTING so crashes or timeouts never orphan children
+    $pmTick = Get-ProcessMap
+    $evalTick = Get-VerifiedPaperclipOwnedPids `
+        -Meta $instanceMeta `
+        -InstanceId $InstanceId `
+        -LaunchToken $launchToken `
+        -ResolvedDataDir $resolvedDataDir `
+        -UsesExternalDb $usesExternalDb `
+        -ProcList $pmTick.All `
+        -ProcById $pmTick.ById
+
+    $grew = $false
+    foreach ($pVal in $evalTick.Pids) {
+        if (-not $trackedByPid.ContainsKey([int]$pVal)) {
+            $pr = $pmTick.ById[[int]$pVal]
+            if ($pr) {
+                $trackedByPid[[int]$pVal] = [pscustomobject]@{
+                    pid = [int]$pr.ProcessId
+                    parentPid = [int]$pr.ParentProcessId
+                    name = $pr.Name
+                    executablePath = $pr.ExecutablePath
+                    creationDate = if ($pr.CreationDate) { $pr.CreationDate.ToUniversalTime().ToString("o") } else { $null }
+                }
+                $grew = $true
+            }
+        }
     }
+    if ($evalTick.Postmaster.pgPort -and (-not $usesExternalDb)) {
+        $actualPgPort = [int]$evalTick.Postmaster.pgPort
+        $instanceMeta.pgPort = $actualPgPort
+    }
+    if ($grew) {
+        $instanceMeta.ownedProcesses = @($trackedByPid.Values)
+        Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
+    }
+
+    if ($evalTick.Pids.Count -eq 0 -and (((Get-Date) - $startWall).TotalSeconds -ge 3)) {
+        $failureReason = "process_exited_early"
+        break
+    }
+
+    Start-Sleep -Milliseconds 700
 }
 
 if (-not $ready) {
-    Write-Output "TIMEOUT waiting for $healthUrl"
+    $ErrorActionPreference = "Continue"
+    if (-not $failureReason) {
+        $failureReason = "health_check_timeout"
+    }
+    Write-Output "START_FAILED [$failureReason] waiting for $healthUrl; cleaning owned STARTING processes and checking for late starters..."
+
+    $instanceMeta.lifecycleState = "STOPPING"
+    $instanceMeta | Add-Member -NotePropertyName "failureReason" -NotePropertyValue $failureReason -Force
+    Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
+
+    $pmFail = Get-ProcessMap
+    $evalFail = Get-VerifiedPaperclipOwnedPids `
+        -Meta $instanceMeta `
+        -InstanceId $InstanceId `
+        -LaunchToken $launchToken `
+        -ResolvedDataDir $resolvedDataDir `
+        -UsesExternalDb $usesExternalDb `
+        -ProcList $pmFail.All `
+        -ProcById $pmFail.ById
+    if ($evalFail.Postmaster.pgPort -and (-not $usesExternalDb)) {
+        $actualPgPort = [int]$evalFail.Postmaster.pgPort
+    }
+    $initialStopped = Stop-VerifiedPidSet -PidSet $evalFail.Pids -ProcById $pmFail.ById -Label "Paperclip [$InstanceId]"
+
+    $checkPorts = if (-not $usesExternalDb) { @($Port, $actualPgPort) } else { @($Port) }
+    $reacquire = {
+        param($pmNow)
+        $ev = Get-VerifiedPaperclipOwnedPids `
+            -Meta $instanceMeta `
+            -InstanceId $InstanceId `
+            -LaunchToken $launchToken `
+            -ResolvedDataDir $resolvedDataDir `
+            -UsesExternalDb $usesExternalDb `
+            -ProcList $pmNow.All `
+            -ProcById $pmNow.ById
+        return $ev.Pids
+    }
+    $verify = Invoke-PostStopVerification -CheckPorts $checkPorts -ReacquireOwned $reacquire -SettleRounds 8 -SettleMs 500 -Label "Paperclip [$InstanceId]"
+
+    $cleanupSummary = [pscustomobject]@{
+        initialStoppedPids = @($initialStopped)
+        lateStartersCaught = @($verify.lateStartersCaught)
+        remainingOwnedPids = @($verify.remainingOwnedPids)
+        unownedListeners = @($verify.unownedListeners)
+        clean = $verify.clean
+    }
+
+    Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+    if ($isDefaultDataDir) {
+        Remove-Item -LiteralPath $legacyPidFile -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($verify.clean) {
+        $instanceMeta.lifecycleState = "FAILED"
+        $instanceMeta.ownedProcesses = @()
+        $instanceMeta | Add-Member -NotePropertyName "failedAt" -NotePropertyValue ((Get-Date).ToUniversalTime().ToString("o")) -Force
+        $instanceMeta | Add-Member -NotePropertyName "cleanupResult" -NotePropertyValue $cleanupSummary -Force
+        Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
+        Write-Output "FAILED_CLEANUP_VERIFIED: All owned Paperclip processes cleaned and ports $($checkPorts -join ', ') verified free."
+        Write-Output ($cleanupSummary | ConvertTo-Json -Depth 4 -Compress)
+    } else {
+        $instanceMeta.lifecycleState = "DEGRADED"
+        $pmLeft = Get-ProcessMap
+        if ($verify.remainingOwnedPids.Count -gt 0) {
+            $remSet = New-Object System.Collections.Generic.HashSet[int]
+            foreach ($rpVal in $verify.remainingOwnedPids) { [void]$remSet.Add([int]$rpVal) }
+            $instanceMeta.ownedProcesses = ConvertTo-OwnedProcessRecords -PidSet $remSet -ProcById $pmLeft.ById
+        }
+        $instanceMeta | Add-Member -NotePropertyName "failedAt" -NotePropertyValue ((Get-Date).ToUniversalTime().ToString("o")) -Force
+        $instanceMeta | Add-Member -NotePropertyName "cleanupResult" -NotePropertyValue $cleanupSummary -Force
+        $instanceMeta | Add-Member -NotePropertyName "remediationHint" -NotePropertyValue "Owned or conflicting listener persisted after startup abort. Run stop-paperclip.ps1 or inspect ports $($checkPorts -join ', '). DataDir '$resolvedDataDir' was preserved." -Force
+        Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
+        Write-Output "DEGRADED_CLEANUP_INCOMPLETE: Residual processes or listeners remain after startup failure. Metadata preserved at $metaFile."
+        Write-Output ($cleanupSummary | ConvertTo-Json -Depth 5)
+    }
+
     if (Test-Path $outLog) { Write-Output "--- OUT LOG TAIL ---"; Get-Content $outLog -Tail 40 }
     if (Test-Path $errLog) { Write-Output "--- ERR LOG TAIL ---"; Get-Content $errLog -Tail 40 }
+    if (-not $verify.clean -and $verify.unownedListeners.Count -gt 0 -and $verify.remainingOwnedPids.Count -eq 0) {
+        exit 2
+    }
     exit 1
 }
 
-# Capture exact ownership fingerprint (PID + CreationDate + ExecutablePath + CommandLine) for RC-03
-$allProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
-$rootProc = $allProcs | Where-Object { $_.ProcessId -eq $launchedPid } | Select-Object -First 1
-$ownedPids = New-Object System.Collections.Generic.HashSet[int]
-[void]$ownedPids.Add($launchedPid)
+# Capture final strict ownership fingerprint (never broad DataDir substring matching)
+$pmReady = Get-ProcessMap
+$evalReady = Get-VerifiedPaperclipOwnedPids `
+    -Meta $instanceMeta `
+    -InstanceId $InstanceId `
+    -LaunchToken $launchToken `
+    -ResolvedDataDir $resolvedDataDir `
+    -UsesExternalDb $usesExternalDb `
+    -ProcList $pmReady.All `
+    -ProcById $pmReady.ById
 
-# Walk descendant tree from launched wrapper PID
-for ($depth = 0; $depth -lt 20; $depth++) {
-    $added = 0
-    foreach ($p in $allProcs) {
-        if ($ownedPids.Contains([int]$p.ParentProcessId) -and -not $ownedPids.Contains([int]$p.ProcessId)) {
-            [void]$ownedPids.Add([int]$p.ProcessId)
-            $added += 1
-        }
-    }
-    if ($added -eq 0) { break }
-}
-
-# Include listening HTTP PID if child spawned via intermediate exited shell but matches PaperclipDataDir / WORKHUB_INSTANCE_ID
-$escapedDir = [regex]::Escape($resolvedDataDir)
-$escapedSlashDir = [regex]::Escape(($resolvedDataDir -replace '\\', '/'))
-$escInst = [regex]::Escape($InstanceId)
-foreach ($p in $allProcs) {
-    if ($p.ProcessId -eq $PID -or $p.Name -eq "powershell.exe" -or $p.Name -eq "pwsh.exe") { continue }
-    $cl = [string]$p.CommandLine
-    if (-not $cl) { continue }
-    $matchesDir = ($cl -match "(?i)$escapedDir([\\/`"\s]|$)" -or $cl -match "(?i)$escapedSlashDir([\\/`"\s]|$)")
-    $matchesInst = ($cl -match "(?i)WORKHUB_INSTANCE_ID=$escInst([&\s`"`']|$)")
-    if ($matchesDir -or $matchesInst) {
-        [void]$ownedPids.Add([int]$p.ProcessId)
-    }
-}
-
-# Also verify embedded postmaster.pid if using embedded PG and capture actual PG port
-$actualPgPort = $PgPort
-if (-not $usesExternalDb) {
-    $postmasterPidPath = Join-Path $resolvedDataDir "instances\default\db\postmaster.pid"
-    if (Test-Path -LiteralPath $postmasterPidPath) {
-        $pmLines = @(Get-Content -LiteralPath $postmasterPidPath -ErrorAction SilentlyContinue)
-        if ($pmLines.Count -ge 1 -and ($pmLines[0] -match '^\s*(\d+)\s*$')) {
-            $pgRootPid = [int]$Matches[1]
-            $pgRootProc = $allProcs | Where-Object { $_.ProcessId -eq $pgRootPid -and $_.Name -eq 'postgres.exe' } | Select-Object -First 1
-            if ($pgRootProc) {
-                [void]$ownedPids.Add($pgRootPid)
-                foreach ($p in $allProcs) {
-                    if ([int]$p.ParentProcessId -eq $pgRootPid -and $p.Name -eq 'postgres.exe') {
-                        [void]$ownedPids.Add([int]$p.ProcessId)
-                    }
-                }
-            }
-        }
-        if ($pmLines.Count -ge 4 -and ($pmLines[3] -match '^\s*(\d+)\s*$')) {
-            $actualPgPort = [int]$Matches[1]
-        }
-    }
-}
-
-$ownedRecords = @(
-    foreach ($pidVal in $ownedPids) {
-        $pr = $allProcs | Where-Object { $_.ProcessId -eq $pidVal } | Select-Object -First 1
+foreach ($pVal in $evalReady.Pids) {
+    if (-not $trackedByPid.ContainsKey([int]$pVal)) {
+        $pr = $pmReady.ById[[int]$pVal]
         if ($pr) {
-            [pscustomobject]@{
+            $trackedByPid[[int]$pVal] = [pscustomobject]@{
                 pid = [int]$pr.ProcessId
                 parentPid = [int]$pr.ParentProcessId
                 name = $pr.Name
@@ -249,23 +366,16 @@ $ownedRecords = @(
             }
         }
     }
-)
-
-$instanceMeta = [pscustomobject]@{
-    schemaVersion = "v0.1-rc2"
-    instanceId = $InstanceId
-    dataDir = $resolvedDataDir
-    paperclipDir = $PaperclipDir
-    port = $Port
-    pgPort = $actualPgPort
-    usesExternalDatabaseUrl = $usesExternalDb
-    startedAt = (Get-Date).ToUniversalTime().ToString("o")
-    rootPid = $launchedPid
-    rootCreationDate = if ($rootProc -and $rootProc.CreationDate) { $rootProc.CreationDate.ToUniversalTime().ToString("o") } else { $null }
-    rootExecutablePath = if ($rootProc) { $rootProc.ExecutablePath } else { $null }
-    ownedProcesses = $ownedRecords
 }
-[System.IO.File]::WriteAllText($metaFile, ($instanceMeta | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+if ($evalReady.Postmaster.pgPort -and (-not $usesExternalDb)) {
+    $actualPgPort = [int]$evalReady.Postmaster.pgPort
+}
+
+$instanceMeta.lifecycleState = "RUNNING"
+$instanceMeta.pgPort = $actualPgPort
+$instanceMeta.ownedProcesses = @($trackedByPid.Values)
+$instanceMeta | Add-Member -NotePropertyName "readyAt" -NotePropertyValue ((Get-Date).ToUniversalTime().ToString("o")) -Force
+Write-InstanceMetadata -Path $metaFile -Data $instanceMeta
 
 Write-Output "Paperclip READY [$InstanceId] on http://127.0.0.1:$Port (PID=$launchedPid)"
 $lastStatus | ConvertTo-Json -Depth 6
