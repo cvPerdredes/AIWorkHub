@@ -1,5 +1,6 @@
+﻿=== npm run test:invariants (exit=0, elapsed=3478ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:invariants
+> @aiworkhub/workhub@0.1.1 test:invariants
 > node tests/v01a-restore-invariants.test.mjs
 
 PASS [T01-missing-artifact]
@@ -23,4 +24,3 @@ PASS [A3-Cross-Company-Reference-Still-Rejected]
 PASS [A3-Combinatorial-Full-Closed-Loop]
 
 ALL 19 V0.1-A INVARIANT CASES PASSED! (Paperclip heartbeat delta=0)
-[EXIT_CODE=0, DURATION_MS=3913]

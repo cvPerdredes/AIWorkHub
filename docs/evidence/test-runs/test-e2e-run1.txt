@@ -1,40 +1,41 @@
+﻿=== npm run test:e2e (exit=0, elapsed=54923ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:e2e
+> @aiworkhub/workhub@0.1.1 test:e2e
 > node tests/v01-browser-e2e.test.mjs
 
 {
-  "verifiedAt": "2026-12-08T04:32:00.212Z",
+  "verifiedAt": "2026-12-08T08:21:09.031Z",
   "browser": "158.0.4370.61",
   "paperclipHeartbeatRuns": 0,
-  "createdTaskId": "5432976b-3278-4f63-8c06-173ac489dea3",
-  "agSessId": "sess_e8111dbb-87d2-4c66-8d0e-064c4edad163",
-  "revSessId": "sess_40c5ffcb-aa63-4acd-93d6-51130087b5a2",
+  "createdTaskId": "4b8281a9-069c-49c5-9e23-eef676207ed5",
+  "agSessId": "sess_a438de73-bd28-427e-ad74-fd5e98443eff",
+  "revSessId": "sess_5e076d35-db8f-4549-b072-6286e97ef719",
   "exportedEventCount": 8,
   "pairedBackupFiles": [
     {
       "name": "workhub-bundle.json",
-      "bytes": 21531,
-      "sha256": "be1ccb00c55b761a27f09339fd97c7a8a1b51310b36e765c17bc3839aa7674c4"
+      "bytes": 21516,
+      "sha256": "cfd25cdd75b207c2874e2d25e335caf827559d434fdea9ec3cc0ff472478d855"
     },
     {
       "name": "workhub-snapshot.sqlite",
       "bytes": 139264,
-      "sha256": "e37dedcaca9637d34aea0f22de206d65bbcd3c4a2bec9562aac0a7d64a81ec53"
+      "sha256": "31cbeba56075a56739d84ed553f42020b0f88bb5ddc58d1e12d45e66be1992d0"
     },
     {
       "name": "paperclip-db.sql.gz",
-      "bytes": 180767,
-      "sha256": "3bc3478f2f7745b9a6b0f4190c817eccee774713070ce06af6c095bf069a78cd"
+      "bytes": 126253,
+      "sha256": "71d9e7766c755b82acc2fe4cfff7c3fd738b95177f6940956b35d464316945a8"
     }
   ],
   "pgRestoreCheck": {
     "ok": true,
-    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-Gm8dWB\\paired-backup\\paperclip-db.sql.gz",
-    "verifiedDatabase": "paperclip_restore_check_1796704300183",
+    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-uVCtcs\\paired-backup\\paperclip-db.sql.gz",
+    "verifiedDatabase": "paperclip_restore_check_1796718051654",
     "restoredCounts": {
-      "companies": 76,
-      "projects": 75,
-      "issues": 91,
+      "companies": 26,
+      "projects": 26,
+      "issues": 32,
       "heartbeatRuns": 0
     }
   },
@@ -48,15 +49,15 @@
     "totalLines": 8,
     "managedBundleTasks": [
       {
-        "issue_id": "5432976b-3278-4f63-8c06-173ac489dea3",
-        "company_id": "e72d370e-09be-445c-abd2-566c5be7a90d",
-        "project_id": "4ff162a9-b23d-4d9c-bc41-904b3727ce43",
-        "identifier": "PERAAAAAAAAAAAAAAA-1",
+        "issue_id": "4b8281a9-069c-49c5-9e23-eef676207ed5",
+        "company_id": "b1ebe306-2509-4d23-acf6-d7089e6b966d",
+        "project_id": "3229b203-be53-4c18-a2b1-dfdc2ecbd052",
+        "identifier": "PER-1",
         "title": "Synthesize Literature & Verify Active Reporting",
         "status": "in_progress",
         "assignee_user_id": "local-board",
-        "task_context_json": "{\"goal\":\"Synthesize Literature & Verify Active Reporting\",\"acceptanceCriteria\":[\"Synthesize Literature & Verify Active Reporting\"],\"role\":\"human_owner\",\"snapshotAt\":\"2026-12-08T04:31:35.318Z\"}",
-        "fetched_at": "2026-12-08T04:31:35.318Z"
+        "task_context_json": "{\"goal\":\"Synthesize Literature & Verify Active Reporting\",\"acceptanceCriteria\":[\"Synthesize Literature & Verify Active Reporting\"],\"role\":\"human_owner\",\"snapshotAt\":\"2026-12-08T08:20:46.943Z\"}",
+        "fetched_at": "2026-12-08T08:20:46.943Z"
       }
     ]
   },
@@ -66,7 +67,7 @@
   },
   "activeReportingEvidence": "docs\\evidence\\antigravity-active-reporting.json",
   "paperclipCredentialLeaks": 0,
-  "paperclipRequestsObserved": 1002,
+  "paperclipRequestsObserved": 1454,
   "xssImgCount": 0,
   "consoleErrorsCount": 0,
   "pageErrorsCount": 0,
@@ -79,4 +80,3 @@
   ],
   "pass": true
 }
-[EXIT_CODE=0, DURATION_MS=63604]

@@ -82,7 +82,7 @@ try {
   });
 
   // Pre-login gate
-  await page.goto(URL1);
+  await page.goto(`${URL1}/?lang=en`);
   await page.locator("#login-username").waitFor();
   assert.equal(await page.locator("#workspace-grid").isHidden(), true);
 
@@ -521,7 +521,7 @@ try {
       if (m.type() === "error") consoleErrors.push(`page2: ${m.text()}`);
     });
     page2.on("pageerror", (e) => pageErrors.push(`page2: ${String(e)}`));
-    await page2.goto(URL2);
+    await page2.goto(`${URL2}/?lang=en`);
     await page2.locator("#login-username").fill(OWNER.username);
     await page2.locator("#login-password").fill(OWNER.password);
     await page2.locator("#login-submit").click();

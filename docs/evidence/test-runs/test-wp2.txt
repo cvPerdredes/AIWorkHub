@@ -1,5 +1,6 @@
+﻿=== npm run test:wp2 (exit=0, elapsed=210218ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:wp2
+> @aiworkhub/workhub@0.1.1 test:wp2
 > node tests/wp2-lifecycle-ownership.test.mjs
 
 PASS [WP2-S1-NormalLifecycle] Normal consecutive start/stop with RUNNING/STOPPED status transitions
@@ -15,4 +16,3 @@ PASS [WP2-S9-UnownedListenerRefusal] Unowned listener refused with exit 2, left 
 PASS [WP2-S10-ExternalPgProtected] External shared PostgreSQL remained alive and queryable after stopping -DatabaseUrl instance
 
 ALL 11 WP2 LIFECYCLE & OWNERSHIP SCENARIOS PASSED!
-[EXIT_CODE=0, DURATION_MS=214612]

@@ -1,5 +1,6 @@
+﻿=== npm run test:rc2 (exit=0, elapsed=177850ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:rc2
+> @aiworkhub/workhub@0.1.1 test:rc2
 > node tests/rc2-remediation.test.mjs
 
 PASS [RC-04-Idempotent-Restore-After-Browse-And-Real-Diff-Reject]
@@ -7,4 +8,3 @@ PASS [RC-02-Inbox-Closure-And-P2B-P2D]
 PASS [RC-01-Paired-Persistent-DR-And-P2E-PS51-Chinese-UTF8]
 PASS [RC-03-Instance-Safe-Stop-Orphan-Cleanup-Unowned-Refusal]
 ALL RC2 REMEDIATION CHECKS PASSED!
-[EXIT_CODE=0, DURATION_MS=185250]

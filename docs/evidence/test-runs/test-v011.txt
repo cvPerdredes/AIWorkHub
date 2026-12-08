@@ -1,0 +1,35 @@
+﻿=== npm run test:v011 (exit=0, elapsed=38352ms) ===
+
+> @aiworkhub/workhub@0.1.1 test:v011
+> node tests/v011-usability.test.mjs
+
+{
+  "verifiedAt": "2026-12-08T08:20:14.099Z",
+  "version": "0.1.1",
+  "browser": "158.0.4370.61",
+  "paperclipHeartbeatRuns": 0,
+  "createdTaskId": "84eecab6-ea0e-4ef7-ad57-9de93e3e8659",
+  "codexSessId": "sess_7aeb6d0f-1e64-4bfc-8afc-df0b2f1c31c1",
+  "revSessId": "sess_4304ce00-465e-43f6-a393-bbf3bad5aed0",
+  "defaultLang": "zh-CN",
+  "storageAfterTest": {
+    "localStorageKeys": [
+      "workhub_ui_lang"
+    ],
+    "workhubUiLang": "zh",
+    "sessionStorageLen": 0,
+    "docCookie": ""
+  },
+  "promptSecretsLeaked": false,
+  "consoleErrorsCount": 0,
+  "pageErrorsCount": 0,
+  "httpErrorsCount": 0,
+  "screenshots": [
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v011-zh-dashboard.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v011-zh-projects-tasks.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v011-zh-agents-tools.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v011-zh-inbox-approval.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v011-zh-timeline-backup.png"
+  ],
+  "pass": true
+}

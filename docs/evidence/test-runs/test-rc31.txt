@@ -1,5 +1,6 @@
+﻿=== npm run test:rc31 (exit=0, elapsed=3158ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:rc31
+> @aiworkhub/workhub@0.1.1 test:rc31
 > node tests/rc31-cache-restore-hotfix.test.mjs
 
 PASS [RC31-S1-EmptyDirect] Empty target direct restore succeeds
@@ -14,4 +15,3 @@ PASS [RC31-S9-PaperclipUnreachable] Paperclip unreachable safely rejects empty &
 PASS [RC31-S10-LegacyPureCacheCompat] Legacy bundle with extra pure-cache taskMappings row restores cleanly and retries idempotently
 
 ALL 10 RC3.1 CACHE-ISOLATION & RESTORE SCENARIOS PASSED!
-[EXIT_CODE=0, DURATION_MS=5210]

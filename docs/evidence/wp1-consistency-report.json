@@ -1,5 +1,5 @@
 {
-  "verifiedAt": "2026-12-08T04:36:21.671Z",
+  "verifiedAt": "2026-12-08T08:25:10.152Z",
   "paperclipUrl": "http://127.0.0.1:3100",
   "pgPort": 54329,
   "invariants": {
@@ -15,8 +15,8 @@
       "id": "WP1-S1-NativeMove",
       "name": "Native Paperclip project move (no Sidecar refresh) -> old bundle 409, new paired backup & empty DR succeed, historical Trace preserved",
       "pass": true,
-      "dr1Db": "wp1_dr1_1796704592325",
-      "dr2Db": "wp1_dr2_1796704635362",
+      "dr1Db": "wp1_dr1_1796718320325",
+      "dr2Db": "wp1_dr2_1796718358813",
       "oldValStatus": 409,
       "oldOnEmptyStatus": 409
     },

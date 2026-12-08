@@ -1,5 +1,5 @@
 {
-  "verifiedAt": "2026-12-08T04:38:22.134Z",
+  "verifiedAt": "2026-12-08T08:27:07.048Z",
   "paperclipUrl": "http://127.0.0.1:3100",
   "sharedPgPort": 54329,
   "historicalRc2TimeoutRecord": {
@@ -28,21 +28,21 @@
       "id": "WP2-S6-WrapperAbnormalExit",
       "name": "Wrapper kill orphan cleanup freed Paperclip, WorkHub & PG ports cleanly",
       "pass": true,
-      "killedRootPid": 155300,
+      "killedRootPid": 159560,
       "opsPgPort": 54330
     },
     {
       "id": "WP2-S7-StatusReaderSurvives",
       "name": "Independent read-only status reader inspecting paperclip-instance.json survived all stops and kept sampling",
       "pass": true,
-      "readerPid": 157536,
-      "samplesAfterStop": 577
+      "readerPid": 156972,
+      "samplesAfterStop": 554
     },
     {
       "id": "WP2-S8-UnrelatedDataDirSurvives",
       "name": "Unrelated process with PaperclipDataDir and WorkHubDir in CommandLine stayed alive",
       "pass": true,
-      "unrelatedPid": 153816
+      "unrelatedPid": 146368
     },
     {
       "id": "WP2-S3-RealTimeoutCleanup",
@@ -50,14 +50,14 @@
       "pass": true,
       "failureReason": "health_check_timeout",
       "stoppedPids": [
-        152528,
-        156792,
-        135020,
-        141732,
-        158892,
-        112284,
-        115108,
-        148544
+        151548,
+        153584,
+        130324,
+        148264,
+        153960,
+        148988,
+        149436,
+        155436
       ],
       "lateCaught": []
     },
@@ -86,7 +86,7 @@
       "id": "WP2-S10-ExternalPgProtected",
       "name": "External shared PostgreSQL remained alive and queryable after stopping -DatabaseUrl instance",
       "pass": true,
-      "extDbName": "wp2_ext_pg_1796704874343",
+      "extDbName": "wp2_ext_pg_1796718599166",
       "sharedPgPort": 54329
     }
   ],

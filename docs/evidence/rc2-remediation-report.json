@@ -1,5 +1,5 @@
 {
-  "verifiedAt": "2026-12-08T04:33:16.318Z",
+  "verifiedAt": "2026-12-08T08:22:12.108Z",
   "paperclipUrl": "http://127.0.0.1:3100",
   "checks": {
     "rc04": {
@@ -22,8 +22,8 @@
       "ps51Version": "5.1.19041.6456",
       "gen1Events": 5,
       "gen2Events": 6,
-      "dr1TargetDb": "rc2_dr_gen1_1796704399775",
-      "dr2TargetDb": "rc2_dr_gen2_1796704399775",
+      "dr1TargetDb": "rc2_dr_gen1_1796718133955",
+      "dr2TargetDb": "rc2_dr_gen2_1796718133955",
       "dr1Associations": {
         "verifiedTasksCount": 1,
         "totalBundleTasks": 1,

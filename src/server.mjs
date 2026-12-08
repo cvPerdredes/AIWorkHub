@@ -290,7 +290,7 @@ export function createWorkHubServer(options = {}) {
         sendJson(res, 200, {
           status: "ok",
           service: "workhub-extension",
-          version: "0.1.0",
+          version: "0.1.1",
           dbReady: true,
           managedMode: "disabled",
         });

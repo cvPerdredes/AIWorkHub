@@ -1,5 +1,6 @@
+﻿=== npm run test:integration (exit=0, elapsed=1202ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:integration
+> @aiworkhub/workhub@0.1.1 test:integration
 > node tests/integration.test.mjs
 
 PASS: B2-Health-And-Paperclip-Link
@@ -14,4 +15,3 @@ PASS: B2-R6-Restart-Export-Conflict-IsolatedRestore-Backup
 PASS: B2-R5-Paperclip-Scheduler-Isolation-And-Log-Hygiene
 
 ALL 10 INTEGRATION REGRESSION SUITES PASSED!
-[EXIT_CODE=0, DURATION_MS=1628]

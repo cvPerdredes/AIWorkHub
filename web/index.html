@@ -1,29 +1,32 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <title>AI WorkHub — Personal AI Task Manager (V0.1)</title>
+  <title>AI WorkHub — 个人 AI 任务工作台 (V0.1.1)</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div>
       <h1 class="brand-title">AI WorkHub</h1>
-      <div class="brand-sub">Personal AI Task Manager &bull; Paperclip Task Authority + External-First Workbench &bull; Managed Mode: <strong>DISABLED</strong></div>
+      <div class="brand-sub" id="brand-subtitle">个人 AI 任务管理工作台 &bull; Paperclip 权威任务底座 + External-First 协同 &bull; 托管模式: <strong>已禁用 (DISABLED)</strong></div>
     </div>
-    <div id="health-badges" class="badges-row"></div>
+    <div class="topbar-right">
+      <div id="health-badges" class="badges-row"></div>
+      <button type="button" id="lang-toggle-btn" data-testid="lang-toggle" class="ghost lang-toggle">中文 / EN</button>
+    </div>
   </header>
 
   <section id="login-card" class="card login-shell">
-    <h2 class="card-title">Human Owner Sign-In</h2>
-    <p class="muted">Tasks, external agent sessions, and human approvals require explicit Owner login. Credentials live strictly in page memory only and never use host-shared cookies or persistent storage.</p>
+    <h2 class="card-title" data-i18n="login.title">Owner 管理员登录</h2>
+    <p class="muted" data-i18n="login.desc">任务管理、外部 AI 会话绑定及人工审批均需显式登录 Owner 账号。会话凭证仅保存于当前页面内存，绝不写入 Cookie 或持久存储。</p>
     <form id="login-form">
-      <label class="field-label" for="login-username">Owner Username</label>
+      <label class="field-label" for="login-username" data-i18n="login.username">用户名</label>
       <input id="login-username" autocomplete="username" required />
-      <label class="field-label" for="login-password">Password</label>
+      <label class="field-label" for="login-password" data-i18n="login.password">密码</label>
       <input id="login-password" type="password" autocomplete="current-password" required />
       <div class="actions-row">
-        <button id="login-submit" type="submit">Sign In</button>
+        <button id="login-submit" type="submit" data-i18n="login.submit">登录</button>
       </div>
       <div id="login-error" class="error-text"></div>
     </form>
@@ -31,11 +34,11 @@
 
   <div id="workspace-grid" class="grid hidden">
     <nav class="nav-tabs" id="nav-tabs">
-      <button type="button" class="nav-tab active" data-view="dashboard">Dashboard</button>
-      <button type="button" class="nav-tab" data-view="projects">Projects &amp; Tasks</button>
-      <button type="button" class="nav-tab" data-view="agents">Agents &amp; Tools</button>
-      <button type="button" class="nav-tab" data-view="inbox">Inbox <span id="nav-inbox-count"></span></button>
-      <button type="button" class="nav-tab" data-view="timeline">Timeline &amp; Backup</button>
+      <button type="button" class="nav-tab active" data-view="dashboard" data-testid="nav-dashboard" data-i18n="nav.dashboard">总览看板</button>
+      <button type="button" class="nav-tab" data-view="projects" data-testid="nav-projects" data-i18n="nav.projects">项目与任务</button>
+      <button type="button" class="nav-tab" data-view="agents" data-testid="nav-agents" data-i18n="nav.agents">AI 工具与会话</button>
+      <button type="button" class="nav-tab" data-view="inbox" data-testid="nav-inbox"><span data-i18n="nav.inbox">收件箱审批</span> <span id="nav-inbox-count"></span></button>
+      <button type="button" class="nav-tab" data-view="timeline" data-testid="nav-timeline" data-i18n="nav.timeline">时间线与备份</button>
     </nav>
 
     <div id="kpi-strip" class="kpi-strip"></div>
@@ -44,48 +47,66 @@
     <div id="view-dashboard" class="view-panel">
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">Tasks At-a-Glance</h2>
+          <h2 class="card-title" data-i18n="dash.tasksTitle">任务总览</h2>
           <div class="actions-row">
             <span id="dash-sync-status" class="muted"></span>
-            <button type="button" id="refresh-btn" class="ghost">Refresh</button>
+            <button type="button" id="refresh-btn" class="ghost" data-i18n="common.refresh">刷新</button>
           </div>
         </div>
-        <div id="issues-list" class="muted">Loading tasks...</div>
+        <div id="issues-list" class="muted" data-i18n="dash.loadingTasks">正在加载任务列表...</div>
       </section>
 
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">Actionable Inbox &amp; Approvals</h2>
-          <button type="button" id="dash-mark-read-btn" class="ghost">Mark All Read</button>
+          <h2 class="card-title" data-i18n="dash.inboxTitle">待办收件箱与审批</h2>
+          <button type="button" id="dash-mark-read-btn" class="ghost" data-i18n="common.markAllRead">全部标为已读</button>
         </div>
-        <div id="inbox-list" class="muted">Loading inbox...</div>
+        <div id="inbox-list" class="muted" data-i18n="dash.loadingInbox">正在加载收件箱...</div>
       </section>
 
       <section class="card full" id="issue-detail-card">
         <div class="card-head">
-          <h2 class="card-title">Selected Task — Participants, Runs, Artifacts &amp; Trace</h2>
+          <h2 class="card-title" data-i18n="dash.detailTitle">当前任务详情 — 参与角色、运行记录、交付物与时间线</h2>
           <div class="actions-row">
-            <button id="export-btn" class="secondary" type="button">Export &amp; Download Backup</button>
+            <span id="detail-copy-feedback" class="muted"></span>
+            <button id="copy-task-context-btn" data-testid="copy-task-context-btn" class="ghost" type="button" data-i18n="dash.copyContextBtn">一键复制任务上下文（发给网页版 AI）</button>
+            <button id="export-btn" class="secondary" type="button" data-i18n="dash.exportBtn">导出并下载备份</button>
           </div>
         </div>
-        <div id="issue-detail-body" class="muted">Select a task above to inspect participants, external sessions, deliverables, and timeline.</div>
+        <div id="issue-detail-body" class="muted" data-i18n="dash.detailEmpty">请在上方选择一个任务，查看参与角色、外部工具会话、交付物与 Trace 时间线。</div>
       </section>
 
-      <section class="card full">
-        <h2 class="card-title">Record Manual Task Progress or Handoff</h2>
-        <div class="form-grid-3">
+      <section class="card full" id="human-progress-card">
+        <h2 class="card-title" data-i18n="dash.progressCardTitle">记录人工进展 / 网页结论回填与一键交接</h2>
+        <div class="form-grid-2">
           <div>
-            <label class="field-label" for="prog-summary">Progress / Handoff Summary</label>
-            <input id="prog-summary" placeholder="e.g. Reviewed draft section 2 and handed off implementation to Antigravity" />
+            <label class="field-label" for="prog-summary" data-i18n="dash.progSummaryLabel">进展 / 交接摘要（可粘贴网页版 AI 结论）</label>
+            <input id="prog-summary" data-i18n-placeholder="dash.progSummaryPh" placeholder="例如：已汇总 ChatGPT 方案论证，现交接 Codex 进入实现阶段" />
           </div>
           <div>
-            <label class="field-label" for="prog-note">Next Action / Target Agent</label>
-            <input id="prog-note" placeholder="Optional next step or recipient ID" />
+            <label class="field-label" for="prog-participant-select" data-i18n="dash.progPickParticipant">快捷选择来源 / 交接对象</label>
+            <select id="prog-participant-select" data-testid="prog-participant-select">
+              <option value="">-- 可选：从当前任务绑定工具/角色选择 --</option>
+            </select>
           </div>
-          <div class="actions-row">
-            <button id="prog-submit" type="button">Log Progress</button>
-            <button id="handoff-submit" class="secondary" type="button">Log Handoff</button>
+        </div>
+        <div class="form-grid-3 sub-form-row">
+          <div>
+            <label class="field-label" for="prog-note" data-i18n="dash.progNoteLabel">交接对象 ID / 备注</label>
+            <input id="prog-note" data-i18n-placeholder="dash.progNotePh" placeholder="可选：目标参与者 ID 或补充说明" />
           </div>
+          <div>
+            <label class="field-label" for="prog-stage" data-i18n="dash.progStageLabel">顺带更新当前阶段（可选）</label>
+            <input id="prog-stage" data-testid="prog-stage-input" list="stage-presets-list" data-i18n-placeholder="dash.progStagePh" placeholder="例如：实现 / AI评审 / 人工批准" />
+          </div>
+          <div>
+            <label class="field-label" for="prog-next-action" data-i18n="dash.progNextLabel">顺带更新下一步动作（可选）</label>
+            <input id="prog-next-action" data-testid="prog-next-action-input" data-i18n-placeholder="dash.progNextPh" placeholder="例如：由 Codex 提交初版 PR" />
+          </div>
+        </div>
+        <div class="actions-row">
+          <button id="prog-submit" type="button" data-i18n="dash.logProgressBtn">记录进展</button>
+          <button id="handoff-submit" class="secondary" type="button" data-i18n="dash.logHandoffBtn">记录交接</button>
         </div>
         <div id="prog-feedback" class="muted"></div>
         <div id="export-preview" class="muted"></div>
@@ -95,170 +116,217 @@
     <!-- VIEW 2: PROJECTS & TASKS -->
     <div id="view-projects" class="view-panel hidden">
       <section class="card">
-        <h2 class="card-title">Create Workspace &amp; Project</h2>
+        <h2 class="card-title" data-i18n="proj.wsCardTitle">创建工作区与项目</h2>
         <form id="create-ws-form">
-          <label class="field-label" for="ws-name">Personal Workspace Name</label>
-          <input id="ws-name" placeholder="e.g. Research & Daily Engineering" required />
-          <button id="ws-submit" type="submit">Create Workspace</button>
+          <label class="field-label" for="ws-name" data-i18n="proj.wsNameLabel">个人工作区名称</label>
+          <input id="ws-name" data-i18n-placeholder="proj.wsNamePh" placeholder="例如：科研与日常工程" required />
+          <button id="ws-submit" type="submit" data-i18n="proj.wsSubmitBtn">创建工作区</button>
         </form>
         <hr />
         <form id="create-proj-form">
-          <label class="field-label" for="proj-company">Workspace</label>
+          <label class="field-label" for="proj-company" data-i18n="proj.projCompanyLabel">所属工作区</label>
           <select id="proj-company" required></select>
-          <label class="field-label" for="proj-name">Project Name</label>
-          <input id="proj-name" placeholder="e.g. Paper Reading & V0.1 Experiments" required />
-          <button id="proj-submit" type="submit">Create Project</button>
+          <label class="field-label" for="proj-name" data-i18n="proj.projNameLabel">项目名称</label>
+          <input id="proj-name" data-i18n-placeholder="proj.projNamePh" placeholder="例如：文献综述与 V0.1 验证" required />
+          <button id="proj-submit" type="submit" data-i18n="proj.projSubmitBtn">创建项目</button>
         </form>
         <div id="proj-feedback" class="muted"></div>
       </section>
 
       <section class="card">
-        <h2 class="card-title">Create Task / Update Stage &amp; Move Project</h2>
+        <h2 class="card-title" data-i18n="proj.taskCardTitle">创建任务 / 阶段模板与项目调整</h2>
         <form id="create-task-form">
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="task-company">Workspace</label>
+              <label class="field-label" for="task-company" data-i18n="proj.taskCompanyLabel">工作区</label>
               <select id="task-company" required></select>
             </div>
             <div>
-              <label class="field-label" for="task-project">Project</label>
+              <label class="field-label" for="task-project" data-i18n="proj.taskProjectLabel">所属项目</label>
               <select id="task-project"></select>
             </div>
           </div>
-          <label class="field-label" for="task-title">Task Title</label>
-          <input id="task-title" placeholder="e.g. Implement literature survey synthesis" required />
-          <div class="form-grid-2">
+          <label class="field-label" for="task-template" data-i18n="proj.taskTemplateLabel">协作流程模板（可选，自动填充初始阶段与建议角色）</label>
+          <select id="task-template" data-testid="task-template-select">
+            <option value="">-- 不使用模板（自由填写）--</option>
+            <option value="dev_review">开发协作：规划 → 实现 → AI评审 → 人工批准</option>
+            <option value="research_synthesis">科研汇总：调研 → 汇总 → 人工定稿</option>
+            <option value="doc_office">文档写作：起草 → 审校 → 定稿归档</option>
+          </select>
+          <div id="task-template-hint" class="template-hint hidden"></div>
+          <label class="field-label" for="task-title" data-i18n="proj.taskTitleLabel">任务标题</label>
+          <input id="task-title" data-i18n-placeholder="proj.taskTitlePh" placeholder="例如：完成文献对比综述并输出实验结论" required />
+          <div class="form-grid-3 sub-form-row">
             <div>
-              <label class="field-label" for="task-category">Work Category</label>
+              <label class="field-label" for="task-category" data-i18n="proj.taskCatLabel">工作分类</label>
               <select id="task-category">
-                <option value="research">Research</option>
-                <option value="development">Development</option>
-                <option value="office">Office</option>
-                <option value="study">Study</option>
-                <option value="paper">Paper / Writing</option>
-                <option value="general">General</option>
+                <option value="research" data-i18n="cat.research">科研 (research)</option>
+                <option value="development" data-i18n="cat.development">开发 (development)</option>
+                <option value="office" data-i18n="cat.office">办公 (office)</option>
+                <option value="study" data-i18n="cat.study">学习 (study)</option>
+                <option value="paper" data-i18n="cat.paper">论文 / 写作 (paper)</option>
+                <option value="general" data-i18n="cat.general">通用 (general)</option>
               </select>
             </div>
             <div>
-              <label class="field-label" for="task-next-action">Next Action</label>
-              <input id="task-next-action" placeholder="e.g. Assign Antigravity executor" />
+              <label class="field-label" for="task-stage" data-i18n="proj.taskStageLabel">初始阶段（可选）</label>
+              <input id="task-stage" data-testid="task-stage-input" list="stage-presets-list" data-i18n-placeholder="proj.taskStagePh" placeholder="例如：规划 / 调研 / 起草" />
+            </div>
+            <div>
+              <label class="field-label" for="task-next-action" data-i18n="proj.taskNextLabel">下一步动作（可选）</label>
+              <input id="task-next-action" data-i18n-placeholder="proj.taskNextPh" placeholder="例如：指派 Codex 执行调研" />
             </div>
           </div>
-          <button id="task-submit" type="submit">Create Task</button>
+          <button id="task-submit" type="submit" data-i18n="proj.taskSubmitBtn">创建任务</button>
         </form>
         <hr />
         <form id="move-task-form">
-          <h3 class="section-sub">Move Task / Update Paperclip Status</h3>
+          <h3 class="section-sub" data-i18n="proj.moveTitle">调整任务阶段 / 状态或移动项目</h3>
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="move-task-id">Task</label>
+              <label class="field-label" for="move-task-id" data-i18n="proj.moveTaskLabel">目标任务</label>
               <select id="move-task-id" required></select>
             </div>
             <div>
-              <label class="field-label" for="move-project-id">Target Project</label>
+              <label class="field-label" for="move-project-id" data-i18n="proj.moveProjectLabel">目标项目</label>
               <select id="move-project-id"></select>
             </div>
           </div>
-          <div class="form-grid-2">
+          <div class="form-grid-3 sub-form-row">
             <div>
-              <label class="field-label" for="move-status">Paperclip Status</label>
+              <label class="field-label" for="move-status" data-i18n="proj.moveStatusLabel">Paperclip 状态</label>
               <select id="move-status">
-                <option value="">(keep unchanged)</option>
+                <option value="" data-i18n="common.keepUnchanged">（保持不变）</option>
                 <option value="todo">todo</option>
                 <option value="in_progress">in_progress</option>
                 <option value="done">done</option>
               </select>
             </div>
             <div>
-              <label class="field-label" for="move-next-action">Next Action</label>
-              <input id="move-next-action" placeholder="Optional updated next action" />
+              <label class="field-label" for="move-stage" data-i18n="proj.moveStageLabel">更新当前阶段</label>
+              <input id="move-stage" data-testid="move-stage-input" list="stage-presets-list" data-i18n-placeholder="proj.moveStagePh" placeholder="可选：如 实现 / AI评审" />
+            </div>
+            <div>
+              <label class="field-label" for="move-next-action" data-i18n="proj.moveNextLabel">更新下一步动作</label>
+              <input id="move-next-action" data-i18n-placeholder="proj.moveNextPh" placeholder="可选：更新后的下一步动作" />
             </div>
           </div>
-          <button id="move-submit" type="submit" class="secondary">Update Task</button>
+          <button id="move-submit" type="submit" class="secondary" data-i18n="proj.moveSubmitBtn">更新任务</button>
         </form>
         <div id="task-feedback" class="muted"></div>
       </section>
 
       <section class="card">
-        <h2 class="card-title">Link Participant Role (Task Scope Only)</h2>
+        <h2 class="card-title" data-i18n="proj.partCardTitle">绑定参与角色（仅限当前任务范围）</h2>
         <form id="participant-form">
-          <label class="field-label" for="part-task-id">Task</label>
+          <label class="field-label" for="part-task-id" data-i18n="proj.partTaskLabel">目标任务</label>
           <select id="part-task-id" required></select>
+          <label class="field-label" for="part-tool-preset" data-i18n="proj.presetLabel">常用 AI 工具快选（可选，支持下方自由修改）</label>
+          <select id="part-tool-preset" data-testid="part-tool-preset">
+            <option value="">-- 选择预设工具或直接自定义 --</option>
+            <optgroup label="本地可主动汇报工具 (CLI 主动汇报)">
+              <option value="codex">Codex</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="workbuddy">Workbuddy</option>
+              <option value="dsh">DSH</option>
+            </optgroup>
+            <optgroup label="网页 / 人工同步工具 (网页链接/人工回填)">
+              <option value="chatgpt-web">ChatGPT (Web)</option>
+              <option value="gemini-web">Gemini (Web)</option>
+              <option value="claude-web">Claude (Web)</option>
+            </optgroup>
+          </select>
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="part-principal">Participant ID / Name</label>
-              <input id="part-principal" placeholder="e.g. codex-astra or owner" required />
+              <label class="field-label" for="part-principal" data-i18n="proj.partPrincipalLabel">参与者 ID / 名称</label>
+              <input id="part-principal" data-i18n-placeholder="proj.partPrincipalPh" placeholder="例如：codex-astra 或 owner" required />
             </div>
             <div>
-              <label class="field-label" for="part-role">Role</label>
+              <label class="field-label" for="part-role" data-i18n="proj.partRoleLabel">任务角色</label>
               <select id="part-role">
-                <option value="planner">planner</option>
-                <option value="executor">executor</option>
-                <option value="reviewer">reviewer</option>
-                <option value="ai_reviewer">ai_reviewer</option>
-                <option value="observer">observer</option>
-                <option value="human_owner">human_owner</option>
+                <option value="planner">planner（规划）</option>
+                <option value="executor">executor（执行）</option>
+                <option value="reviewer">reviewer（审查）</option>
+                <option value="ai_reviewer">ai_reviewer（AI 评审）</option>
+                <option value="observer">observer（观察）</option>
+                <option value="human_owner">human_owner（Owner）</option>
               </select>
             </div>
           </div>
-          <label class="field-label" for="part-tool">AI Tool / Instance (Optional)</label>
-          <input id="part-tool" placeholder="e.g. ChatGPT Web / Codex-Astra / DSH / Workbuddy" />
-          <button id="part-submit" type="submit">Link Participant</button>
+          <label class="field-label" for="part-tool" data-i18n="proj.partToolLabel">AI 工具 / 实例名称（可选）</label>
+          <input id="part-tool" data-i18n-placeholder="proj.partToolPh" placeholder="例如：ChatGPT (Web) / Codex / Antigravity / DSH" />
+          <button id="part-submit" type="submit" data-i18n="proj.partSubmitBtn">绑定参与者</button>
           <div id="part-feedback" class="muted"></div>
         </form>
       </section>
 
       <section class="card">
-        <h2 class="card-title">Bind External Tool Session (Issues Scoped Reporting Token)</h2>
+        <h2 class="card-title" data-i18n="proj.sessCardTitle">绑定外部工具会话（签发作用域隔离 Token）</h2>
         <form id="session-form">
-          <label class="field-label" for="sess-task-id">Task</label>
+          <label class="field-label" for="sess-task-id" data-i18n="proj.sessTaskLabel">目标任务</label>
           <select id="sess-task-id" required></select>
+          <label class="field-label" for="sess-tool-preset" data-i18n="proj.presetLabel">常用 AI 工具快选（自动填充工具与接入分层）</label>
+          <select id="sess-tool-preset" data-testid="sess-tool-preset">
+            <option value="">-- 选择预设工具或直接自定义 --</option>
+            <optgroup label="本地可主动汇报工具 (CLI 主动汇报)">
+              <option value="codex">Codex (本地 CLI 主动汇报)</option>
+              <option value="antigravity">Antigravity (本地 CLI 主动汇报)</option>
+              <option value="workbuddy">Workbuddy (本地 CLI 主动汇报)</option>
+              <option value="dsh">DSH (本地 CLI 主动汇报)</option>
+            </optgroup>
+            <optgroup label="网页 / 人工同步工具 (网页链接/人工回填)">
+              <option value="chatgpt-web">ChatGPT (Web) (网页链接/人工同步)</option>
+              <option value="gemini-web">Gemini (Web) (网页链接/人工同步)</option>
+              <option value="claude-web">Claude (Web) (网页链接/人工同步)</option>
+            </optgroup>
+          </select>
+          <div id="sess-tier-hint" class="muted"></div>
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="sess-tool">Tool ID</label>
+              <label class="field-label" for="sess-tool" data-i18n="proj.sessToolLabel">工具 ID</label>
               <input id="sess-tool" value="antigravity" required />
             </div>
             <div>
-              <label class="field-label" for="sess-role">Execution Role</label>
+              <label class="field-label" for="sess-role" data-i18n="proj.sessRoleLabel">执行角色</label>
               <select id="sess-role">
-                <option value="executor">executor</option>
-                <option value="ai_reviewer">ai_reviewer</option>
+                <option value="executor">executor（执行器）</option>
+                <option value="ai_reviewer">ai_reviewer（AI 评审）</option>
               </select>
             </div>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="sess-principal">Principal ID</label>
+              <label class="field-label" for="sess-principal" data-i18n="proj.sessPrincipalLabel">Principal ID</label>
               <input id="sess-principal" value="antigravity-local" required />
             </div>
             <div>
-              <label class="field-label" for="sess-agent">Agent Instance</label>
+              <label class="field-label" for="sess-agent" data-i18n="proj.sessAgentLabel">Agent 实例名</label>
               <input id="sess-agent" value="antigravity-agent" required />
             </div>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="sess-thread">Thread / Session ID</label>
-              <input id="sess-thread" placeholder="Optional conversation or thread ID" />
+              <label class="field-label" for="sess-thread" data-i18n="proj.sessThreadLabel">外部 Thread / 会话 ID</label>
+              <input id="sess-thread" data-i18n-placeholder="proj.sessThreadPh" placeholder="可选：外部线程或对话 ID" />
             </div>
             <div>
-              <label class="field-label" for="sess-device">Device ID</label>
-              <input id="sess-device" placeholder="e.g. win10-workstation" />
+              <label class="field-label" for="sess-device" data-i18n="proj.sessDeviceLabel">设备 ID</label>
+              <input id="sess-device" data-i18n-placeholder="proj.sessDevicePh" placeholder="例如：win10-workstation" />
             </div>
           </div>
           <div class="form-grid-2">
             <div>
-              <label class="field-label" for="sess-workdir">Workspace Directory</label>
-              <input id="sess-workdir" placeholder="e.g. D:\Workspace\Project" />
+              <label class="field-label" for="sess-workdir" data-i18n="proj.sessWorkdirLabel">本地工作目录</label>
+              <input id="sess-workdir" data-i18n-placeholder="proj.sessWorkdirPh" placeholder="例如：D:\Workspace\Project" />
             </div>
             <div>
-              <label class="field-label" for="sess-url">Session Link (http/https)</label>
+              <label class="field-label" for="sess-url" data-i18n="proj.sessUrlLabel">外部会话链接 (http/https)</label>
               <input id="sess-url" placeholder="https://..." />
             </div>
           </div>
-          <label class="field-label" for="sess-deliverable">Deliverable Location</label>
-          <input id="sess-deliverable" placeholder="e.g. artifacts/report.md" />
-          <button id="sess-submit" type="submit">Create Scoped Session</button>
+          <label class="field-label" for="sess-deliverable" data-i18n="proj.sessDeliverableLabel">交付物路径 / 位置</label>
+          <input id="sess-deliverable" data-i18n-placeholder="proj.sessDeliverablePh" placeholder="例如：artifacts/report.md" />
+          <button id="sess-submit" type="submit" data-i18n="proj.sessSubmitBtn">创建作用域会话</button>
           <div id="sess-token-output"></div>
         </form>
       </section>
@@ -268,10 +336,10 @@
     <div id="view-agents" class="view-panel single-col hidden">
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">External Sessions, Tools &amp; Status Provenance</h2>
-          <span class="muted">Distinguishes manual_registration vs agent_reported self-reports</span>
+          <h2 class="card-title" data-i18n="agents.title">外部 AI 工具会话、接入分层与状态来源</h2>
+          <span class="muted" data-i18n="agents.subtitle">区分 CLI 主动汇报与网页人工同步，以及手工登记与真实工具上报状态来源</span>
         </div>
-        <div id="agents-table-wrap" class="muted">Loading agents &amp; sessions...</div>
+        <div id="agents-table-wrap" class="muted" data-i18n="agents.loading">正在加载 AI 工具与会话列表...</div>
         <div id="agent-reauth-output"></div>
       </section>
     </div>
@@ -280,21 +348,21 @@
     <div id="view-inbox" class="view-panel single-col hidden">
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">Notifications &amp; Human Decisions</h2>
+          <h2 class="card-title" data-i18n="inbox.title">通知收件箱与人工审查 / 审批</h2>
           <div class="actions-row">
             <span id="inbox-sync-status" class="muted"></span>
             <select id="inbox-filter" class="compact-select">
-              <option value="all">All Notifications</option>
-              <option value="unread">Unread Only</option>
-              <option value="waiting">Waiting Review / Approval</option>
-              <option value="completed">Completed Runs</option>
-              <option value="alert">Blocked / Failed / Stale</option>
+              <option value="all" data-i18n="inbox.filterAll">全部通知</option>
+              <option value="unread" data-i18n="inbox.filterUnread">仅未读</option>
+              <option value="waiting" data-i18n="inbox.filterWaiting">待审查 / 待批准</option>
+              <option value="completed" data-i18n="inbox.filterCompleted">已完成运行</option>
+              <option value="alert" data-i18n="inbox.filterAlert">阻塞 / 失败 / 陈旧</option>
             </select>
-            <button id="inbox-refresh-btn" class="ghost" type="button">Refresh</button>
-            <button id="inbox-mark-all-btn" class="ghost" type="button">Mark All Read</button>
+            <button id="inbox-refresh-btn" class="ghost" type="button" data-i18n="common.refresh">刷新</button>
+            <button id="inbox-mark-all-btn" class="ghost" type="button" data-i18n="common.markAllRead">全部标为已读</button>
           </div>
         </div>
-        <div id="full-inbox-wrap" class="muted">Loading notifications...</div>
+        <div id="full-inbox-wrap" class="muted" data-i18n="inbox.loading">正在加载通知列表...</div>
       </section>
     </div>
 
@@ -302,36 +370,49 @@
     <div id="view-timeline" class="view-panel hidden">
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">Backup &amp; Empty-DB Restore</h2>
+          <h2 class="card-title" data-i18n="tl.backupTitle">数据备份与空库恢复</h2>
         </div>
-        <p class="muted">V0.1 supports full unfiltered bundle backups, preflight checks, empty-DB restore, and hot SQLite backups (`VACUUM INTO`). Restored external sessions start as <code>needs_reauthorization</code>.</p>
+        <p class="muted" data-i18n="tl.backupDesc">V0.1 支持完整无过滤 Bundle 备份导出、恢复预检、空库事务恢复与 SQLite 在线热备份（VACUUM INTO）。恢复后的历史外部会话均自动置为“待重新授权”，需重授后再恢复外部汇报。</p>
         <div class="actions-row">
-          <button id="tl-download-backup-btn" type="button">Download Full .json Backup</button>
-          <button id="tl-sqlite-backup-btn" class="secondary" type="button">Create Hot SQLite Backup</button>
+          <button id="tl-download-backup-btn" type="button" data-i18n="tl.downloadBtn">下载完整 .json 备份</button>
+          <button id="tl-sqlite-backup-btn" class="secondary" type="button" data-i18n="tl.sqliteBtn">创建 SQLite 热备份</button>
         </div>
         <div id="backup-result" class="muted"></div>
         <hr />
-        <h3 class="section-sub">Preflight &amp; Restore from Backup File</h3>
-        <label class="field-label" for="restore-file-input">Select Exported Backup (.json)</label>
+        <h3 class="section-sub" data-i18n="tl.restoreSub">备份文件预检与空库还原</h3>
+        <label class="field-label" for="restore-file-input" data-i18n="tl.restoreFileLabel">选择导出的备份文件 (.json)</label>
         <input id="restore-file-input" type="file" accept=".json,application/json" />
         <div class="actions-row">
-          <button id="restore-validate-btn" class="secondary" type="button">Preflight Validate</button>
-          <button id="restore-apply-btn" class="approve" type="button">Apply Empty-DB Restore</button>
+          <button id="restore-validate-btn" class="secondary" type="button" data-i18n="tl.validateBtn">预检校验</button>
+          <button id="restore-apply-btn" class="approve" type="button" data-i18n="tl.applyBtn">执行空库恢复</button>
         </div>
         <div id="restore-result" class="muted"></div>
       </section>
 
       <section class="card">
         <div class="card-head">
-          <h2 class="card-title">Recent Trace v0.2.1 Timeline</h2>
+          <h2 class="card-title" data-i18n="tl.timelineTitle">Trace v0.2.1 全局时间线</h2>
           <select id="tl-issue-filter" class="compact-select">
-            <option value="">All Tasks</option>
+            <option value="" data-i18n="tl.allTasks">全部任务</option>
           </select>
         </div>
-        <div id="timeline-table-wrap" class="muted">Loading timeline...</div>
+        <div id="timeline-table-wrap" class="muted" data-i18n="tl.loading">正在加载时间线...</div>
       </section>
     </div>
   </div>
+
+  <datalist id="stage-presets-list">
+    <option value="规划"></option>
+    <option value="调研"></option>
+    <option value="起草"></option>
+    <option value="实现"></option>
+    <option value="汇总"></option>
+    <option value="审校"></option>
+    <option value="AI评审"></option>
+    <option value="人工批准"></option>
+    <option value="定稿归档"></option>
+    <option value="已完成"></option>
+  </datalist>
 
   <script src="/app.js"></script>
 </body>

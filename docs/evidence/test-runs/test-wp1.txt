@@ -1,5 +1,6 @@
+﻿=== npm run test:wp1 (exit=0, elapsed=117242ms) ===
 
-> @aiworkhub/workhub@0.1.0 test:wp1
+> @aiworkhub/workhub@0.1.1 test:wp1
 > node tests/wp1-authoritative-consistency.test.mjs
 
 PASS [WP1-S1-NativeMove] Native Paperclip project move (no Sidecar refresh) -> old bundle 409, new paired backup & empty DR succeed, historical Trace preserved
@@ -13,4 +14,3 @@ PASS [WP1-S7-PaperclipUnreachable] Paperclip unreachable fails closed on formal 
 PASS [WP1-S8-IllegalAndDriftReject] Cross-company, cross-task, and PG-dump-vs-bundle drift rejected with zero writes
 
 ALL 9 WP1 COMBINATORIAL SCENARIOS & 6 INVARIANTS PASSED!
-[EXIT_CODE=0, DURATION_MS=120735]
