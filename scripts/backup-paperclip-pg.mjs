@@ -346,7 +346,23 @@ if (mode === "--backup") {
           if (evCnt !== (bundle.manifest?.eventCount ?? 0)) {
             sqliteMismatches.push(`SQLite trace_events count (${evCnt}) != bundle eventCount (${bundle.manifest?.eventCount ?? 0})`);
           }
-          const snapRows = sdb.prepare("SELECT * FROM task_snapshots ORDER BY issue_id ASC").all();
+          const managedIds = new Set();
+          for (const tbl of [
+            "task_role_bindings",
+            "external_sessions",
+            "external_runs",
+            "artifact_versions",
+            "trace_events",
+            "task_workhub_meta",
+          ]) {
+            for (const row of sdb.prepare(`SELECT DISTINCT issue_id FROM ${tbl}`).all()) {
+              if (row?.issue_id) managedIds.add(row.issue_id);
+            }
+          }
+          const snapRows = sdb
+            .prepare("SELECT * FROM task_snapshots ORDER BY issue_id ASC")
+            .all()
+            .filter((r) => managedIds.has(r.issue_id));
           const snapMap = new Map(snapRows.map((r) => [r.issue_id, r]));
           if (snapRows.length !== bundle.taskMappings.length) {
             sqliteMismatches.push(

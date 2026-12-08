@@ -1,0 +1,17 @@
+
+> @aiworkhub/workhub@0.1.0 test:rc31
+> node tests/rc31-cache-restore-hotfix.test.mjs
+
+PASS [RC31-S1-EmptyDirect] Empty target direct restore succeeds
+PASS [RC31-S2-EmptyUIFlow] Empty target after login + workbench + external-runs has 0 task_snapshots and restores cleanly
+PASS [RC31-S3-PollutedEmptyCacheCleaned] Cache-polluted empty DB clears rebuildable cache cleanly while keeping audit & owner tables
+PASS [RC31-S4-CacheWriteBetweenValAndApply] Pure cache write between preflight validate and apply does not abort apply
+PASS [RC31-S5-ManagedBrowseIdempotent] Restored DB browsing managed task preserves 200 idempotent_retry with 0 inserts
+PASS [RC31-S6-UnmanagedBrowseIdempotent] Restored DB browsing/caching unmanaged task preserves 200 idempotent_retry and stays excluded from export
+PASS [RC31-S7-RealBusinessMutationsReject] Real mutations (participant, progress, artifact, Paperclip native move) all reject old bundle 409
+PASS [RC31-S8-TransactionFaultRollback] Restore fault rolls back DELETE task_snapshots and all tables atomically
+PASS [RC31-S9-PaperclipUnreachable] Paperclip unreachable safely rejects empty & non-empty restore and formal export with 503
+PASS [RC31-S10-LegacyPureCacheCompat] Legacy bundle with extra pure-cache taskMappings row restores cleanly and retries idempotently
+
+ALL 10 RC3.1 CACHE-ISOLATION & RESTORE SCENARIOS PASSED!
+[EXIT_CODE=0, DURATION_MS=5210]

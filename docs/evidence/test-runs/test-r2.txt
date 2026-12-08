@@ -18,4 +18,4 @@ PASS [P1-03-T12-CompanyScoped-ReadOnly-Rejected] validate=400, apply=400
 PASS [P1-03-Sparse-ClosedLoop-Monotonic-Seq-Reexport] seqs=[1,5,6,7]
 
 ALL 14 P1-01/02/03 R2 REMEDIATION CASES PASSED! (Paperclip heartbeat delta=0)
-[EXIT_CODE=0, DURATION_MS=2092]
+[EXIT_CODE=0, DURATION_MS=2123]

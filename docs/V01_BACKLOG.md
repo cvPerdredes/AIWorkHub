@@ -1,6 +1,6 @@
 # AI WorkHub V0.1 — 问题闭环状态与 V0.2+ 延后事项清单
 
-## 1. 阶段闭环与独立复验状态汇总（截至 `v0.1-rc3`）
+## 1. 阶段闭环与独立复验状态汇总（截至 `v0.1-rc3.1`）
 
 | 编号 | 说明 | 工程整改版本 | 独立复验状态（截至已冻结裁决） |
 | --- | --- | --- | --- |
@@ -8,9 +8,10 @@
 | R2-01 | 合法将 Issue 在同公司不同 Project 间移动后，保留历史事件与实体原 `project_id` 并在备份恢复时正确通过 | V0.1-A | Astra V0.1-A 复测通过 |
 | R2-02 | 全链路统一 `(companyId, eventId)` 复合事件主键并在 `v0.1` Bundle 显式记录 `eventMeta.companyId`（兼容导入 `r1`） | V0.1-A | Astra V0.1-A 复测通过 |
 | V0.1-B/C Workbench 缺陷修复 | 创建实体表单与 `refreshAll()` 异步时序同步、会话连续创建旧 Token 框清理、`human.task.handoff_recorded` 载荷契约对齐、新建任务自动预选下拉框 | V0.1-C | Edge E2E 复验通过 |
-| `RC-02` 与五项 P2 (`P2-A`–`P2-E`) | Inbox 审批准独立及收尾、`review-and-approve` 原子接口、自动轮询与 `stale` 提示、交接展示、503 草稿保留、诚实 `toolVersion`、PS 5.1/7 UTF-8 编码 | V0.1-RC2 | **Astra RC2 独立复验正式关闭（ChatGPT 确认关闭）** |
-| `RC-01`、`RC-04`（WP1） | RC2 独立复验发现未打开 Sidecar 详情时原生移项目后配对备份不一致及旧包误判 `200 idempotent_retry`（仍属 RC2 阻塞）。RC3 通过 [authoritative-sync.mjs](file:///D:/Workspace/AIWorkHub/workhub/src/authoritative-sync.mjs)、[service.mjs](file:///D:/Workspace/AIWorkHub/workhub/src/service.mjs)、[backup-all.ps1](file:///D:/Workspace/AIWorkHub/workhub/scripts/backup-all.ps1) 与 `--verify-paired-backup` 统一权威状态校验与跨端核验；`test:wp1` 9 组组合场景与 I1–I6 全通过 | V0.1-RC3 | **RC3 工程整改完成并自验通过，待 Astra 独立复验关闭** |
-| `RC-03`（WP2） | RC2 独立复验发现超时后迟到进程监听且停止目录匹配会命中独立只读观察程序（仍属 RC2 阻塞）。RC3 通过 [instance-lifecycle.ps1](file:///D:/Workspace/AIWorkHub/workhub/scripts/instance-lifecycle.ps1) 状态机、启动回滚清扫及移除目录子串命中规则闭环；`test:wp2` 11 组场景全通过 | V0.1-RC3 | **RC3 工程整改完成并自验通过，待 Astra 独立复验关闭** |
+| `RC-02` 与五项 P2 (`P2-A`–`P2-E`) | Inbox 审批准独立及收尾、`review-and-approve` 原子接口、自动轮询与 `stale` 提示、交接展示、503 草稿保留、诚实 `toolVersion`、PS 5.1/7 UTF-8 编码 | V0.1-RC2 | **Astra RC2 & RC3 独立复验确认关闭（零回归）** |
+| `RC-01`（WP1 主体） | 权威任务状态校验、原生移动后直接配对备份、PG 交叉一致性验证及两代持久化空库恢复 | V0.1-RC3 | **Astra RC3 独立复验正式关闭（ChatGPT 确认关闭）** |
+| `RC-03`（WP2） | 实例生命周期状态机、冷启动超时/部分失败回滚、精确多因子进程归属、独立只读观察者与外部共享 PG 保护 | V0.1-RC3 | **Astra RC3 独立复验正式关闭（ChatGPT 确认关闭）** |
+| `RC-04`（纯缓存与真实业务边界） | RC3 复验发现空库登录 Web UI/GET 浏览写入 `task_snapshots` 阻塞恢复（致 `test:e2e` 2/2 失败）。RC3.1 通过真实业务表判定、只读零写库、事务内清理可重建缓存及统一托管范围彻底收敛；`test:rc31` (10/10) 与连续两次 `test:e2e` 通过 | V0.1-RC3.1 | **RC3.1 热修复完成并自验通过，待 Astra 最终定向复验关闭** |
 
 ---
 

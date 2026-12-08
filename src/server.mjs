@@ -723,7 +723,7 @@ export function createWorkHubServer(options = {}) {
             nowIso,
           });
         } else {
-          await service.resolveIssueSnapshot(pcRes.json.id, "human_owner", nowIso);
+          await service.resolveIssueSnapshot(pcRes.json.id, "human_owner", nowIso, { persistCache: "if_managed" });
         }
         sendJson(res, 201, pcRes.json);
         writeSafeLog({ method, path: pathname, status: 201, outcome: "issue_created", principalId: ownerAuth.ownerId });
@@ -768,7 +768,7 @@ export function createWorkHubServer(options = {}) {
           }
           taskMeta = metaRes.data;
         } else {
-          await service.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+          await service.resolveIssueSnapshot(issueId, "human_owner", nowIso, { persistCache: "if_managed" });
         }
         sendJson(res, 200, { issue: pcIssue, taskMeta });
         writeSafeLog({ method, path: pathname, status: 200, outcome: "issue_updated", principalId: ownerAuth.ownerId });

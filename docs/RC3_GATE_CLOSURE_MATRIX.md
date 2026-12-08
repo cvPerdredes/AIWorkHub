@@ -1,18 +1,18 @@
-# AI WorkHub V0.1 RC3 — 发布门禁与工作包闭合矩阵
+# AI WorkHub V0.1 RC3 / RC3.1 — 发布门禁与工作包闭合矩阵
 
-**发布门禁总览**：`RC-01`（WP1）、`RC-02`（RC2 已关闭保留回归）、`RC-03`（WP2）、`RC-04`（WP1）及历史 6 组回归 + 新增 WP1/WP2 组合专项在 `v0.1-rc3` 本地工程验证阶段全部通过，现提交 Codex-Astra 独立复验与 ChatGPT 综合审查后由人工裁决正式启用。
+**发布门禁总览**：根据 Astra RC3 独立复验裁决，`RC-01`、`RC-02`、`RC-03` 及 `P2-A`–`P2-E` 已正式关闭；`RC3.1` 热修复（`v0.1-rc3.1`）已解决剩余 `RC-04` 空库浏览缓存自污染问题，并通过全量 10 组套件（含新增 10 项 `test:rc31` 反例及连续两次 `test:e2e`），现交由 Astra 定向复验。
 
 ---
 
 ## 1. 四项 P1 发布门禁与五项 P2 状态
 
-| 门禁 / 事项 | 归属工作包 | RC2 裁决状态 | RC3 工程整改与自验闭环情况 | 关键验证证据 |
+| 门禁 / 事项 | 归属工作包 | Astra RC3 独立裁决 | RC3.1 热修复与验证闭合情况 | 关键验证证据 |
 |---|---|---|---|---|
-| **RC-01 · 双端持久化恢复与跨端一致性** | WP1 | 部分通过（原生移动直接备份产出不一致） | `exportTraceBundle` 实时读取 Paperclip 权威状态构建 `taskMappings`；`backup-all.ps1` 强制 `--verify-paired-backup` 对实际 PG 转储与 SQLite 热备做跨端核验；通过 `v0.1-rc3` 两代移项目配对备份与 `restore-paired.ps1` 空库持久恢复闭环 | [wp1-consistency-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/wp1-consistency-report.json)、[rc2-remediation-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/rc2-remediation-report.json)、[test-wp1.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-wp1.txt) |
-| **RC-02 · Inbox 审批准收尾** | 历史已关闭 | **已关闭** | 零回归：`Approve Only` 与 `Accept Review` 保持独立，`Accept & Approve` 原子收尾及冲突回滚、重启/恢复后 `accepted / approved` 均保持通过 | [rc2-remediation-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/rc2-remediation-report.json)、[v01-e2e-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/v01-e2e-report.json) |
-| **RC-03 · 实例生命周期与精确进程归属** | WP2 | 部分通过（超时迟到监听；目录子串误命中只读程序） | 移除目录子串终止规则，改为 `launchToken` / 指纹 / 经校验后代 / `postmaster.pid` 多因子归属；实现 `STARTING`/`RUNNING`/`STOPPING`/`STOPPED`/`FAILED`/`DEGRADED` 状态机、启动部分失败回滚与迟到子进程清扫 | [wp2-lifecycle-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/wp2-lifecycle-report.json)、[test-wp2.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-wp2.txt) |
-| **RC-04 · 恢复预检与严格权威幂等** | WP1 | 部分通过（未开详情时旧包误判 `200 idempotent_retry`） | `validateRestoreBundle` / `applyRestoreBundle` 实时核验 Paperclip 权威任务状态与 Sidecar 当前状态：仅浏览时间戳变化返回 `200` / `0` 插入；原生或 WorkHub 任一业务字段变更直接返回 `409`；Paperclip 不可达返回 `503`；严格拒绝不安全跨公司/跨任务及只读导出 | [wp1-consistency-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/wp1-consistency-report.json)、[test-wp1.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-wp1.txt) |
-| **P2-A–P2-E** | RC2 已通过项 | **全部通过** | 全部保留：Inbox 轮询与 `stale` 提示、交接责任人展示、503 草稿保留重试、诚实 `toolVersion`（`unknown`/`agent_reported`）、Windows PowerShell 5.1 UTF-8 字节安全传输及中文数据全链路保留 | [test-rc2.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-rc2.txt)、[test-e2e.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-e2e.txt) |
+| **RC-01 · 双端持久化恢复与跨端一致性** | WP1 | **已关闭（Astra 确认）** | 保持通过：`WP1` 原生组合修改（不访问 Sidecar）后直接配对备份并两代空库恢复持续通过（`test:wp1` 0 退出，`test:e2e` 2/2 通过） | [wp1-consistency-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/wp1-consistency-report.json)、[test-wp1.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-wp1.txt) |
+| **RC-02 · Inbox 审批准收尾** | RC2 已关闭 | **已关闭（零回归）** | 保持通过：`Approve Only` 与 `Accept Review` 独立、原子合并审批及重启/恢复保留均零回归 | [rc2-remediation-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/rc2-remediation-report.json)、[v01-e2e-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/v01-e2e-report.json) |
+| **RC-03 · 实例生命周期与精确进程归属** | WP2 | **已关闭（Astra 确认）** | 保持通过：冷启动超时清理、延迟子进程拦截、部分失败回滚、只读观察者与外部共享 PG 保护均零回归 | [wp2-lifecycle-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/wp2-lifecycle-report.json)、[test-wp2.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-wp2.txt) |
+| **RC-04 · 恢复预检与严格权威幂等** | WP1 + RC3.1 | 部分通过（RC3 存在空库 UI/GET 缓存写库致 `409`） | **RC3.1 热修复完成并自验通过（待 Astra 复验关闭）**：只读浏览零写库、空库判定与事务内清理仅针对六张真实业务表外可重建缓存，已通过 10 项反例与连续两次 `test:e2e` | [rc31-hotfix-report.json](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/rc31-hotfix-report.json)、[test-rc31.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-rc31.txt)、[test-e2e-run1.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-e2e-run1.txt)、[test-e2e-run2.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-e2e-run2.txt) |
+| **P2-A–P2-E** | RC2 已通过项 | **全部核对通过** | 零回归 | [test-rc2.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-rc2.txt)、[test-e2e-run2.txt](file:///D:/Workspace/AIWorkHub/workhub/docs/evidence/test-runs/test-e2e-run2.txt) |
 
 ---
 

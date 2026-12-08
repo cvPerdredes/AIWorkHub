@@ -13,4 +13,4 @@ PASS [WP1-S7-PaperclipUnreachable] Paperclip unreachable fails closed on formal 
 PASS [WP1-S8-IllegalAndDriftReject] Cross-company, cross-task, and PG-dump-vs-bundle drift rejected with zero writes
 
 ALL 9 WP1 COMBINATORIAL SCENARIOS & 6 INVARIANTS PASSED!
-[EXIT_CODE=0, DURATION_MS=111626]
+[EXIT_CODE=0, DURATION_MS=120735]

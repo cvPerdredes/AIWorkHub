@@ -14,4 +14,4 @@ PASS: B2-R6-Restart-Export-Conflict-IsolatedRestore-Backup
 PASS: B2-R5-Paperclip-Scheduler-Isolation-And-Log-Hygiene
 
 ALL 10 INTEGRATION REGRESSION SUITES PASSED!
-[EXIT_CODE=0, DURATION_MS=1335]
+[EXIT_CODE=0, DURATION_MS=1628]

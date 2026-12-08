@@ -1,6 +1,6 @@
 param(
-    [string]$OutZip = "D:\Workspace\AIWorkHub\AIWorkHub_V01_RC3_ReviewPack.zip",
-    [string]$TargetTag = "v0.1-rc3"
+    [string]$OutZip = "D:\Workspace\AIWorkHub\AIWorkHub_V01_RC31_ReviewPack.zip",
+    [string]$TargetTag = "v0.1-rc3.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -56,7 +56,7 @@ try {
 
     $hashFile = Join-Path $workhubRoot "docs\v01-hashes.sha256.txt"
     $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("# AI WorkHub V0.1 RC3 Tracked File SHA-256 Manifest")
+    $lines.Add("# AI WorkHub V0.1 RC3.1 Tracked File SHA-256 Manifest")
     $lines.Add("# GeneratedAt: $((Get-Date).ToUniversalTime().ToString('o'))")
     $lines.Add("# GitHEAD: $head")
     $lines.Add("# GitTargetTag: $TargetTag")
@@ -86,7 +86,7 @@ try {
 
         $manifestPath = Join-Path $stage "MANIFEST.md"
         $manifestContent = @"
-# AI WorkHub V0.1 RC3 Review Pack (``$TargetTag``)
+# AI WorkHub V0.1 RC3.1 Review Pack (``$TargetTag``)
 
 - **Git Annotated Tag**: ``$TargetTag`` (Tag Object: ``$tagObj``, Peeled Commit: ``$peeled``)
 - **Git HEAD**: ``$head``
@@ -96,13 +96,11 @@ try {
 
 ## Key Delivery Index
 
-1. **RC3 Summary & Closure Matrix**: ``workhub/docs/RC3_REMEDIATION_SUMMARY.md``, ``workhub/docs/RC3_GATE_CLOSURE_MATRIX.md``
-2. **RC3 Regression Report & Raw Suite Logs**: ``workhub/docs/RC3_REGRESSION_REPORT.md``, ``workhub/docs/evidence/test-runs/test-*.txt``, ``workhub/docs/evidence/test-runs/rc2-vs-rc3-diff.txt``
-3. **WP1 Authoritative Consistency & Paired Backup/Restore (RC-01 & RC-04)**: ``workhub/src/authoritative-sync.mjs``, ``workhub/src/service.mjs``, ``workhub/src/server.mjs``, ``workhub/scripts/backup-all.ps1``, ``workhub/scripts/backup-paperclip-pg.mjs``, ``workhub/scripts/restore-paired.ps1``, ``workhub/docs/evidence/wp1-consistency-report.json``
-4. **WP2 Instance Lifecycle & Precise Process Ownership (RC-03)**: ``workhub/scripts/instance-lifecycle.ps1``, ``workhub/scripts/{start-paperclip-nonadmin,stop-paperclip,start-workhub,stop-workhub,status-workhub,restore-paired}.ps1``, ``workhub/docs/evidence/wp2-lifecycle-report.json``
-5. **RC2 Retest Preserved Features & Evidence**: ``workhub/docs/evidence/rc2-remediation-report.json``, ``workhub/docs/v01-e2e-report.json``, ``workhub/docs/screenshots/v01-{dashboard,projects-tasks,agents-tools,inbox-approval,timeline-backup}.png``
-6. **9 Test Suites (`npm run test:*`)**: ``validate-trace.mjs``, ``integration.test.mjs``, ``r1-remediation.test.mjs``, ``r2-remediation.test.mjs``, ``v01a-restore-invariants.test.mjs``, ``rc2-remediation.test.mjs``, ``wp1-authoritative-consistency.test.mjs``, ``wp2-lifecycle-ownership.test.mjs``, ``v01-browser-e2e.test.mjs``
-7. **Updated Guides & Astra Handoff**: ``workhub/docs/{USER_GUIDE.md,BACKUP_AND_RESTORE.md,V01_BACKLOG.md,ASTRA_ACCEPTANCE_HANDOFF.md}``
+1. **RC3.1 Hotfix Summary & Diff**: ``workhub/docs/RC31_HOTFIX_SUMMARY.md``, ``workhub/docs/evidence/test-runs/rc3-vs-rc31-diff.txt``
+2. **Updated Gate Matrix, Backlog & Astra Handoff**: ``workhub/docs/RC3_GATE_CLOSURE_MATRIX.md``, ``workhub/docs/V01_BACKLOG.md``, ``workhub/docs/ASTRA_ACCEPTANCE_HANDOFF.md``
+3. **RC3.1 Counterexample & Regression Evidence**: ``workhub/tests/rc31-cache-restore-hotfix.test.mjs``, ``workhub/docs/evidence/rc31-hotfix-report.json``, ``workhub/docs/evidence/test-runs/test-rc31.txt``
+4. **Full 10-Suite & Dual E2E Run Logs**: ``workhub/docs/evidence/test-runs/test-*.txt`` (including ``test-e2e-run1.txt`` & ``test-e2e-run2.txt``), ``workhub/docs/v01-e2e-report.json``
+5. **Core Hotfix Code Paths**: ``workhub/src/service.mjs``, ``workhub/src/server.mjs``, ``workhub/scripts/backup-paperclip-pg.mjs``
 "@
         [System.IO.File]::WriteAllText($manifestPath, $manifestContent, [System.Text.UTF8Encoding]::new($false))
 

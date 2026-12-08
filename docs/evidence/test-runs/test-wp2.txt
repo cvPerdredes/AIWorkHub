@@ -15,4 +15,4 @@ PASS [WP2-S9-UnownedListenerRefusal] Unowned listener refused with exit 2, left 
 PASS [WP2-S10-ExternalPgProtected] External shared PostgreSQL remained alive and queryable after stopping -DatabaseUrl instance
 
 ALL 11 WP2 LIFECYCLE & OWNERSHIP SCENARIOS PASSED!
-[EXIT_CODE=0, DURATION_MS=210319]
+[EXIT_CODE=0, DURATION_MS=214612]

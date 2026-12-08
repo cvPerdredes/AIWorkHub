@@ -1,0 +1,82 @@
+
+> @aiworkhub/workhub@0.1.0 test:e2e
+> node tests/v01-browser-e2e.test.mjs
+
+{
+  "verifiedAt": "2026-12-08T04:32:00.212Z",
+  "browser": "158.0.4370.61",
+  "paperclipHeartbeatRuns": 0,
+  "createdTaskId": "5432976b-3278-4f63-8c06-173ac489dea3",
+  "agSessId": "sess_e8111dbb-87d2-4c66-8d0e-064c4edad163",
+  "revSessId": "sess_40c5ffcb-aa63-4acd-93d6-51130087b5a2",
+  "exportedEventCount": 8,
+  "pairedBackupFiles": [
+    {
+      "name": "workhub-bundle.json",
+      "bytes": 21531,
+      "sha256": "be1ccb00c55b761a27f09339fd97c7a8a1b51310b36e765c17bc3839aa7674c4"
+    },
+    {
+      "name": "workhub-snapshot.sqlite",
+      "bytes": 139264,
+      "sha256": "e37dedcaca9637d34aea0f22de206d65bbcd3c4a2bec9562aac0a7d64a81ec53"
+    },
+    {
+      "name": "paperclip-db.sql.gz",
+      "bytes": 180767,
+      "sha256": "3bc3478f2f7745b9a6b0f4190c817eccee774713070ce06af6c095bf069a78cd"
+    }
+  ],
+  "pgRestoreCheck": {
+    "ok": true,
+    "backupFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\v01c-e2e-Gm8dWB\\paired-backup\\paperclip-db.sql.gz",
+    "verifiedDatabase": "paperclip_restore_check_1796704300183",
+    "restoredCounts": {
+      "companies": 76,
+      "projects": 75,
+      "issues": 91,
+      "heartbeatRuns": 0
+    }
+  },
+  "restoreScriptValidate": {
+    "valid": true,
+    "restoreMode": "empty_target_full_restore",
+    "schemaErrors": [],
+    "conflicts": [],
+    "idempotentSkips": 0,
+    "toInsert": 8,
+    "totalLines": 8,
+    "managedBundleTasks": [
+      {
+        "issue_id": "5432976b-3278-4f63-8c06-173ac489dea3",
+        "company_id": "e72d370e-09be-445c-abd2-566c5be7a90d",
+        "project_id": "4ff162a9-b23d-4d9c-bc41-904b3727ce43",
+        "identifier": "PERAAAAAAAAAAAAAAA-1",
+        "title": "Synthesize Literature & Verify Active Reporting",
+        "status": "in_progress",
+        "assignee_user_id": "local-board",
+        "task_context_json": "{\"goal\":\"Synthesize Literature & Verify Active Reporting\",\"acceptanceCriteria\":[\"Synthesize Literature & Verify Active Reporting\"],\"role\":\"human_owner\",\"snapshotAt\":\"2026-12-08T04:31:35.318Z\"}",
+        "fetched_at": "2026-12-08T04:31:35.318Z"
+      }
+    ]
+  },
+  "statusSourceTransition": {
+    "before": "manual_registration",
+    "after": "agent_reported"
+  },
+  "activeReportingEvidence": "docs\\evidence\\antigravity-active-reporting.json",
+  "paperclipCredentialLeaks": 0,
+  "paperclipRequestsObserved": 1002,
+  "xssImgCount": 0,
+  "consoleErrorsCount": 0,
+  "pageErrorsCount": 0,
+  "screenshots": [
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-dashboard.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-projects-tasks.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-agents-tools.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-inbox-approval.png",
+    "D:\\Workspace\\AIWorkHub\\workhub\\docs\\screenshots\\v01-timeline-backup.png"
+  ],
+  "pass": true
+}
+[EXIT_CODE=0, DURATION_MS=63604]

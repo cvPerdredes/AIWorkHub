@@ -20,6 +20,39 @@ const TERMINAL_RUN_STATES = new Set(["completed_reported", "failed", "cancelled"
 export const DEFAULT_MAX_PRODUCER_SEQ_JUMP = 1000;
 export const MAX_GAP_RANGES = 128;
 
+// Authoritative WorkHub business tables (explicitly excludes rebuildable `task_snapshots` UI cache)
+const REAL_BUSINESS_TABLES = [
+  "task_role_bindings",
+  "external_sessions",
+  "external_runs",
+  "artifact_versions",
+  "trace_events",
+  "task_workhub_meta",
+];
+
+function getBundleManagedIssueIds(bundle, parsedEvents = []) {
+  const ids = new Set();
+  for (const b of Array.isArray(bundle?.roleBindings) ? bundle.roleBindings : []) {
+    if (b?.issue_id) ids.add(b.issue_id);
+  }
+  for (const s of Array.isArray(bundle?.sessions) ? bundle.sessions : []) {
+    if (s?.issueId) ids.add(s.issueId);
+  }
+  for (const r of Array.isArray(bundle?.runs) ? bundle.runs : []) {
+    if (r?.issue_id) ids.add(r.issue_id);
+  }
+  for (const a of Array.isArray(bundle?.artifactVersions) ? bundle.artifactVersions : []) {
+    if (a?.issue_id) ids.add(a.issue_id);
+  }
+  for (const tm of Array.isArray(bundle?.taskMeta) ? bundle.taskMeta : []) {
+    if (tm?.issue_id) ids.add(tm.issue_id);
+  }
+  for (const evt of parsedEvents) {
+    if (evt?.issueId) ids.add(evt.issueId);
+  }
+  return ids;
+}
+
 export function eventCompositeKey(companyId, eventId) {
   return `${companyId}\0${eventId}`;
 }
@@ -633,38 +666,63 @@ export class WorkHubService {
     });
   }
 
-  async resolveIssueSnapshot(issueId, role, nowIso) {
+  countRealBusinessRows() {
+    return REAL_BUSINESS_TABLES.reduce(
+      (acc, tbl) => acc + Number(this.db.prepare(`SELECT count(*) AS cnt FROM ${tbl}`).get().cnt),
+      0
+    );
+  }
+
+  getManagedBusinessIssueIds({ companyId } = {}) {
+    const whereClause = companyId ? "WHERE company_id = ?" : "";
+    const params = companyId ? [companyId] : [];
+    const ids = new Set();
+    for (const tbl of REAL_BUSINESS_TABLES) {
+      const rows = this.db.prepare(`SELECT DISTINCT issue_id FROM ${tbl} ${whereClause}`).all(...params);
+      for (const r of rows) {
+        if (r?.issue_id) ids.add(r.issue_id);
+      }
+    }
+    return ids;
+  }
+
+  async resolveIssueSnapshot(issueId, role, nowIso, { persistCache = "upsert" } = {}) {
     const res = await this.paperclip.getIssue(issueId);
     if (res.ok && res.json && res.json.id) {
       const issue = res.json;
       const taskContext = buildTaskContextSnapshot(issue, role, nowIso);
-      withImmediateTransaction(this.db, () => {
-        this.db
-          .prepare(
-            `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(issue_id) DO UPDATE SET
-               company_id = excluded.company_id,
-               project_id = excluded.project_id,
-               identifier = excluded.identifier,
-               title = excluded.title,
-               status = excluded.status,
-               assignee_user_id = excluded.assignee_user_id,
-               task_context_json = excluded.task_context_json,
-               fetched_at = excluded.fetched_at`
-          )
-          .run(
-            issue.id,
-            issue.companyId,
-            issue.projectId ?? "unassigned",
-            issue.identifier ?? null,
-            issue.title ?? "Untitled",
-            issue.status ?? "todo",
-            issue.assigneeUserId ?? null,
-            JSON.stringify(taskContext),
-            nowIso
-          );
-      });
+      const shouldPersist =
+        persistCache === "upsert" ||
+        (persistCache === "if_managed" && this.getManagedBusinessIssueIds().has(issue.id));
+      if (shouldPersist) {
+        withImmediateTransaction(this.db, () => {
+          this.db
+            .prepare(
+              `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(issue_id) DO UPDATE SET
+                 company_id = excluded.company_id,
+                 project_id = excluded.project_id,
+                 identifier = excluded.identifier,
+                 title = excluded.title,
+                 status = excluded.status,
+                 assignee_user_id = excluded.assignee_user_id,
+                 task_context_json = excluded.task_context_json,
+                 fetched_at = excluded.fetched_at`
+            )
+            .run(
+              issue.id,
+              issue.companyId,
+              issue.projectId ?? "unassigned",
+              issue.identifier ?? null,
+              issue.title ?? "Untitled",
+              issue.status ?? "todo",
+              issue.assigneeUserId ?? null,
+              JSON.stringify(taskContext),
+              nowIso
+            );
+        });
+      }
       return { ok: true, live: true, issue, taskContext };
     }
     if (!res.unreachable) {
@@ -1773,7 +1831,7 @@ export class WorkHubService {
   }
 
   async getIssueExternalRuns({ issueId, nowMs, nowIso }) {
-    const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso);
+    const snap = await this.resolveIssueSnapshot(issueId, "human_owner", nowIso, { persistCache: "none" });
     const taskMeta = this.db.prepare("SELECT * FROM task_workhub_meta WHERE issue_id = ?").get(issueId) ?? null;
     const sessions = this.db
       .prepare("SELECT * FROM external_sessions WHERE issue_id = ? ORDER BY created_at ASC")
@@ -2147,34 +2205,6 @@ export class WorkHubService {
         if (issRes.ok && Array.isArray(issRes.json)) {
           for (const iss of issRes.json) {
             rawIssues.push({ ...iss, companyName: c.name });
-            const existingSnap = this.db
-              .prepare("SELECT issue_id, project_id, title, status, assignee_user_id FROM task_snapshots WHERE issue_id = ?")
-              .get(iss.id);
-            if (
-              existingSnap &&
-              (existingSnap.project_id !== (iss.projectId ?? "unassigned") ||
-                existingSnap.title !== iss.title ||
-                existingSnap.status !== iss.status ||
-                existingSnap.assignee_user_id !== (iss.assigneeUserId ?? null))
-            ) {
-              const ctx = buildTaskContextSnapshot(iss, "human_owner", nowIso);
-              withImmediateTransaction(this.db, () => {
-                this.db
-                  .prepare(
-                    `UPDATE task_snapshots SET project_id = ?, identifier = ?, title = ?, status = ?, assignee_user_id = ?, task_context_json = ?, fetched_at = ? WHERE issue_id = ?`
-                  )
-                  .run(
-                    iss.projectId ?? "unassigned",
-                    iss.identifier ?? null,
-                    iss.title ?? "Untitled",
-                    iss.status ?? "todo",
-                    iss.assigneeUserId ?? null,
-                    JSON.stringify(ctx),
-                    nowIso,
-                    iss.id
-                  );
-              });
-            }
           }
         }
       }
@@ -2574,7 +2604,6 @@ export class WorkHubService {
         expectedCompanyByIssue.set(issueId, cid);
       }
     };
-    for (const t of cachedTaskMappings) recordIssueCompany(t.issue_id, t.company_id, "task_snapshots");
     for (const b of roleBindings) recordIssueCompany(b.issue_id, b.company_id, "task_role_bindings");
     for (const s of sessions) recordIssueCompany(s.issueId, s.companyId, "external_sessions");
     for (const r of runs) recordIssueCompany(r.issue_id, r.company_id, "external_runs");
@@ -2583,6 +2612,8 @@ export class WorkHubService {
     for (const evt of parsedEvents) recordIssueCompany(evt.issueId, evt.companyId, "trace_events");
 
     const referencedIssueIds = [...expectedCompanyByIssue.keys()].sort();
+    const referencedIssueSet = new Set(referencedIssueIds);
+    const managedCachedMappings = cachedTaskMappings.filter((t) => referencedIssueSet.has(t.issue_id));
     const authRes = await fetchAuthoritativeIssues(this.paperclip, referencedIssueIds);
 
     if (!companyId && !authRes.ok) {
@@ -2605,8 +2636,8 @@ export class WorkHubService {
           eventCount: validatedLines.length,
           traceJsonlSha256: sha256Hex(traceJsonl),
           eventMetaSha256: sha256Hex(canonicalStringify(eventMeta)),
-          taskMappingsCount: cachedTaskMappings.length,
-          taskMappingsSha256: sha256Hex(canonicalStringify(cachedTaskMappings)),
+          taskMappingsCount: managedCachedMappings.length,
+          taskMappingsSha256: sha256Hex(canonicalStringify(managedCachedMappings)),
           roleBindingsCount: roleBindings.length,
           roleBindingsSha256: sha256Hex(canonicalStringify(roleBindings)),
           sessionsCount: sessions.length,
@@ -2626,7 +2657,7 @@ export class WorkHubService {
             exportedAt: nowIso,
             companyId: null,
             manifest: unverifiedManifest,
-            taskMappings: cachedTaskMappings,
+            taskMappings: managedCachedMappings,
             roleBindings,
             sessions,
             runs,
@@ -2645,7 +2676,7 @@ export class WorkHubService {
       };
     }
 
-    let taskMappings = cachedTaskMappings;
+    let taskMappings = managedCachedMappings;
     let authoritativeVerification = {
       verified: Boolean(authRes.ok),
       verifiedAt: nowIso,
@@ -2805,15 +2836,26 @@ export class WorkHubService {
     };
   }
 
-  compareTargetDbToBundle(bundle, parsedEvents, metaByKey) {
+  compareTargetDbToBundle(bundle, parsedEvents, metaByKey, precomputed) {
     const diffs = [];
 
-    const dbTasks = this.db.prepare("SELECT * FROM task_snapshots").all();
-    if (dbTasks.length !== bundle.taskMappings.length) {
-      diffs.push(`task_snapshots count differs: target=${dbTasks.length} vs bundle=${bundle.taskMappings.length}`);
+    const managedDbIssueIds = precomputed?.managedDbIssueIds ?? this.getManagedBusinessIssueIds();
+    const bundleManagedIssueIds = precomputed?.bundleManagedIssueIds ?? getBundleManagedIssueIds(bundle, parsedEvents);
+    const managedBundleTasks =
+      precomputed?.managedBundleTasks ??
+      bundle.taskMappings.filter((t) => bundleManagedIssueIds.has(t.issue_id));
+
+    const dbTasks = this.db
+      .prepare("SELECT * FROM task_snapshots")
+      .all()
+      .filter((r) => managedDbIssueIds.has(r.issue_id));
+    if (managedDbIssueIds.size !== managedBundleTasks.length || dbTasks.length !== managedBundleTasks.length) {
+      diffs.push(
+        `managed task_snapshots count differs: target=${dbTasks.length} (managed=${managedDbIssueIds.size}) vs bundle=${managedBundleTasks.length}`
+      );
     } else {
       const dbMap = new Map(dbTasks.map((r) => [r.issue_id, r]));
-      for (const t of bundle.taskMappings) {
+      for (const t of managedBundleTasks) {
         const cur = dbMap.get(t.issue_id);
         const normCur = normalizeTaskSnapshotBusinessFacts(cur);
         const normBundle = normalizeTaskSnapshotBusinessFacts(t);
@@ -3447,16 +3489,11 @@ export class WorkHubService {
       };
     }
 
-    // P1-03: Check target DB business row count & support strictly (a) empty target full restore or (b) exact identical idempotent retry
-    const businessCount = [
-      "task_snapshots",
-      "task_role_bindings",
-      "external_sessions",
-      "external_runs",
-      "artifact_versions",
-      "trace_events",
-      "task_workhub_meta",
-    ].reduce((acc, tbl) => acc + Number(this.db.prepare(`SELECT count(*) AS cnt FROM ${tbl}`).get().cnt), 0);
+    // P1-03 / RC3.1: Count ONLY real WorkHub business tables (pure UI cache `task_snapshots` never blocks empty restore)
+    const businessCount = this.countRealBusinessRows();
+    const managedDbIssueIds = this.getManagedBusinessIssueIds();
+    const bundleManagedIssueIds = getBundleManagedIssueIds(bundle, parsedEvents);
+    const managedBundleTasks = bundle.taskMappings.filter((t) => bundleManagedIssueIds.has(t.issue_id));
 
     const conflicts = [];
     for (const evt of parsedEvents) {
@@ -3468,9 +3505,8 @@ export class WorkHubService {
       }
     }
 
-    // Phase 2 (RC3 WP1): Authoritative Paperclip state verification (read-only; never mutates Sidecar or Paperclip)
-    const dbIssueRows = this.db.prepare("SELECT issue_id FROM task_snapshots").all();
-    const allIssueIds = [...new Set([...bundle.taskMappings.map((t) => t.issue_id), ...dbIssueRows.map((r) => r.issue_id)])];
+    // Phase 2 (RC3 WP1 + RC3.1): Authoritative Paperclip state verification scoped strictly to managed business issues
+    const allIssueIds = [...new Set([...managedBundleTasks.map((t) => t.issue_id), ...managedDbIssueIds])];
     const authRes = await fetchAuthoritativeIssues(this.paperclip, allIssueIds);
     if (!authRes.ok && authRes.error === "paperclip_unreachable") {
       return {
@@ -3491,7 +3527,7 @@ export class WorkHubService {
         };
       }
       const authDiffs = [];
-      for (const t of bundle.taskMappings) {
+      for (const t of managedBundleTasks) {
         const liveIssue = authRes.issuesById.get(t.issue_id);
         const cmp = compareAuthoritativeIssueToTaskMapping(liveIssue, t);
         if (!cmp.match) {
@@ -3519,17 +3555,22 @@ export class WorkHubService {
           totalLines: rawLines.length,
           parsedEvents,
           metaByKey,
+          managedBundleTasks,
         },
       };
     }
 
-    const targetDiffs = this.compareTargetDbToBundle(bundle, parsedEvents, metaByKey);
+    const targetDiffs = this.compareTargetDbToBundle(bundle, parsedEvents, metaByKey, {
+      managedDbIssueIds,
+      bundleManagedIssueIds,
+      managedBundleTasks,
+    });
     if (!authRes.ok) {
       targetDiffs.push(
         `Authoritative Paperclip verification failed (${authRes.error}): ${(authRes.details ?? []).join("; ")}`
       );
     } else {
-      for (const t of bundle.taskMappings) {
+      for (const t of managedBundleTasks) {
         const liveIssue = authRes.issuesById.get(t.issue_id);
         const cmp = compareAuthoritativeIssueToTaskMapping(liveIssue, t);
         if (!cmp.match) {
@@ -3552,6 +3593,7 @@ export class WorkHubService {
           totalLines: rawLines.length,
           parsedEvents,
           metaByKey,
+          managedBundleTasks,
         },
       };
     }
@@ -3585,16 +3627,7 @@ export class WorkHubService {
     }
 
     return withImmediateTransaction(this.db, () => {
-      const currentBusinessCount = [
-        "task_snapshots",
-        "task_role_bindings",
-        "external_sessions",
-        "external_runs",
-        "artifact_versions",
-        "trace_events",
-        "task_workhub_meta",
-      ].reduce((acc, tbl) => acc + Number(this.db.prepare(`SELECT count(*) AS cnt FROM ${tbl}`).get().cnt), 0);
-      if (currentBusinessCount > 0) {
+      if (this.countRealBusinessRows() > 0) {
         return {
           ok: false,
           status: 409,
@@ -3602,7 +3635,9 @@ export class WorkHubService {
           details: ["Target business database became non-empty before restore transaction began."],
         };
       }
-      for (const t of bundle.taskMappings) {
+      // Safely clear rebuildable display cache only; never deletes real business records, trace, audit_conflicts, or credentials.
+      this.db.prepare("DELETE FROM task_snapshots").run();
+      for (const t of check.data.managedBundleTasks) {
         this.db
           .prepare(
             `INSERT INTO task_snapshots (issue_id, company_id, project_id, identifier, title, status, assignee_user_id, task_context_json, fetched_at)

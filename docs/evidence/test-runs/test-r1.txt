@@ -18,4 +18,4 @@ PASS [M2-Restored-Session-Reauth-And-PostRestore-Idempotency] Post-restore idemp
 PASS [M1-Owner-Logout-Revokes-Session] Revoked owner session cannot be reused
 
 ALL 14 M1-M3 REMEDIATION CASES PASSED! (Paperclip heartbeat delta=0)
-[EXIT_CODE=0, DURATION_MS=963]
+[EXIT_CODE=0, DURATION_MS=980]
